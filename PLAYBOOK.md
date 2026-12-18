@@ -71,7 +71,7 @@ The package is named `mimir-learn` on PyPI, but you import it as `mimir`:
 from mimir import Mimir
 ```
 
-Keyword recall and recommendations work with no extra dependencies. Three
+Keyword recall and recommendations work with no extra dependencies. Four
 optional extras add more, and you can skip them until you need them:
 
 ```bash
@@ -346,8 +346,7 @@ bound rather than the random draw, and leaving `explore` off keeps `recommend`
 fully deterministic. Pass `rng=random.Random(seed)` to make draws reproducible
 in tests.
 
-A simple policy that works well: explore while evidence is thin, exploit once
-it is strong.
+A simple policy: explore while evidence is thin, exploit once it is strong.
 
 ```python
 rec = memory.recommend(task)
@@ -480,7 +479,7 @@ print(memory.recall("kitten care tips"))
 You can wrap an API embedder the same way. Only the `embed` method matters:
 
 ```python
-from anthropic import Anthropic          # example provider
+from your_provider import SomeEmbeddingClient  # any embedding API
 from mimir.embeddings import Embedder
 
 class APIEmbedder(Embedder):
@@ -495,9 +494,11 @@ class APIEmbedder(Embedder):
 
 With the `vector` extra installed, vector search runs on a
 [sqlite-vec](https://github.com/asg017/sqlite-vec) index for speed. Without it,
-Mimir falls back to a plain Python cosine scan, which is faster when numpy is
-present. The results are identical either way, so you can develop without the
-extra and add it later when the store grows.
+Mimir falls back to an exact Python cosine scan, which is faster when numpy is
+present. Results are usually the same either way, so you can develop without the
+extra and add it later when the store grows. The index filters after fetching the
+nearest rows, so a selective `outcome` or `context` filter can return fewer
+matches than the scan.
 
 The index is fixed to the dimension of the first embedding it sees. Swap in an
 embedder with a different dimension and new rows cannot join it, so Mimir raises
@@ -527,8 +528,9 @@ memory = Mimir(embedder=LocalEmbedder(), query_cache_size=512)  # default 256, 0
 ## Grouping equivalent actions
 
 `recommend` groups experiences by action so a strategy accumulates evidence. By
-default it groups by normalized text, so "Added Redis cache" and "add redis
-cache" merge into one strategy, but "use redis caching" stays separate.
+default it groups by normalized text (lowercased, whitespace collapsed), so
+"Added Redis cache" and "added redis cache" merge into one strategy, but "add
+redis cache" and "use redis caching" stay separate.
 
 To pool actions that mean the same thing but read differently, plug in a
 clusterer:
@@ -554,9 +556,10 @@ interface.
   serialized. Reading and writing from several threads is safe.
 - Many machines. Pass a `postgresql://` URL instead of a file path, after
   `pip install "mimir-learn[postgres]"`. Writers on many processes and machines
-  can then share one store without serializing on a file, and ranking matches
-  SQLite exactly. `PostgresStorage(url, schema="team_a")` keeps separate stores
-  in one database. See the README's Postgres section for the details.
+  can then share one store without serializing on a file, and keyword ranking
+  uses SQLite's BM25 parameters. `PostgresStorage(url, schema="team_a")` keeps
+  separate stores in one database. See the README's Postgres section for the
+  details.
 - Schema. The database is versioned with a forward-only migration runner, so
   opening a file written by an older version upgrades it in place.
 - Lifecycle. Call `close()` when done, or use a `with` block. `count()` returns
@@ -660,8 +663,8 @@ def solve_and_learn(task: str):
 ```
 
 The pattern is: `recommend` and `recall` shape the prompt, and `record` closes
-the loop after the model's choice plays out. Over time the agent stops rediscovering
-the same fixes and stops repeating the same mistakes, without any fine-tuning.
+the loop after the model's choice plays out. Over time the agent can reuse fixes
+that worked and avoid mistakes it has recorded, without any fine-tuning.
 
 ### With LangChain or LangGraph
 
@@ -893,7 +896,8 @@ each episode as `feature`, `fix`, `refactor`, or `other`, and stores one
 experience per episode. It writes to the same default path as the MCP server
 (`~/.mimir/memory.db`, or `MIMIR_DB_PATH`). An MCP-connected agent sees the
 backfilled episodes immediately. Re-running is safe: the transcript-derived id
-updates an episode in place.
+updates an unchanged episode in place. An episode that has grown since the last
+run gets a new id and is stored next to the earlier copy.
 
 Ingested rows are ordinary experiences with provenance in their context. Use
 the context to keep them apart from rows you recorded live:
@@ -904,11 +908,12 @@ memory.recall("flaky deploy", context={"category": "fix"})
 ```
 
 Each row's context records the source tool under `agent` (`claude-code` or
-`cursor`). It also records `session_id`, `category`, and the classifier as
-`distiller` (`heuristic` or `ollama`). Treat the outcome as weaker evidence
-than a live `record` call. Nothing ran a test, so it is inferred from the
-user's own reaction at the end of the episode ("works now" vs "still broken"),
-and an episode with no clear reaction is stored as `partial`.
+`cursor`). It also records `session_id`, `category`, and the run's classifier
+as `distiller` (`heuristic`, or `ollama` for a `--model` run). Treat the outcome
+as weaker evidence than a live `record` call. Nothing ran a test, so it is
+guessed from keywords in the user's reaction at the end of the episode ("works
+now" vs "still broken"), and an episode with no clear reaction, often most of
+them, is stored as `partial`.
 
 ## Reflecting across experiences
 
@@ -992,9 +997,9 @@ returning `None`.
 - Write tasks the way you will query them. Mimir matches task and action text, so
   consistent, descriptive phrasing ("api latency high under load") recalls better
   than terse labels ("bug123").
-- Record failures generously, with reasons. Failure memory is what stops an agent
-  repeating mistakes, and the reason is what the next run reads.
-- Use confidence as a gate. A simple policy works well: reuse the recommendation
+- Record failures generously, with reasons. Failure memory is what lets an agent
+  avoid repeating mistakes, and the reason is what the next run reads.
+- Use confidence as a gate. A simple policy: reuse the recommendation
   when confidence is high, explore when it is low. Pick the threshold to match how
   costly a wrong action is.
 - Keep weighting on unless you have a reason not to. It surfaces the most relevant
