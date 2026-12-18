@@ -35,7 +35,7 @@ from pathlib import Path
 from mimir import Mimir
 from mimir.ingest.cli import ingest_session
 from mimir.ingest.compress import CHARS_PER_TOKEN
-from mimir.ingest.failures import failed_calls, store_failures
+from mimir.ingest.failures import failed_calls, project_of, store_failures
 from mimir.ingest.fallback import heuristic_bucket
 from mimir.ingest.models import Episode
 from mimir.ingest.readers import claude_code
@@ -152,7 +152,7 @@ def replay(root: Path, k: int = SHOWN, record_every: int = RECORD_EVERY) -> dict
                 ingest_session(memory, "claude-code", path.stem, turns)
             elif kind == "prompt":
                 n, turn = payload
-                found = lookup(memory, turn.text, turn.cwd, k, shown_ids[n])
+                found = lookup(memory, turn.text, project_of(turn.cwd), k, shown_ids[n])
                 last = recorded_at.get(n)
                 if last is None or (ts - last).total_seconds() >= record_every:
                     # what the background pass sees: the transcript as it stands now

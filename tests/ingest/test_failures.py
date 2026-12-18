@@ -102,3 +102,61 @@ def test_store_failures_replaces_rather_than_duplicates_on_reingest():
         assert memory.count() == 1
     finally:
         memory.close()
+
+
+def test_normalize_remote_gives_one_name_per_repo_and_drops_credentials():
+    from mimir.ingest.failures import normalize_remote
+
+    expected = "github.com/Org/repo"
+    assert normalize_remote("git@github.com:Org/repo.git") == expected
+    assert normalize_remote("https://x-access-token:ghp_secret@github.com/Org/repo") == expected
+    assert normalize_remote("ssh://git@GitHub.com:22/Org/repo.git/") == expected
+    assert normalize_remote("/srv/git/repo.git") is None  # a local path has no shared name
+    assert normalize_remote("file:///srv/git/repo") is None
+    assert normalize_remote("C:\\repos\\repo") is None
+
+
+def clone(path, url):
+    (path / ".git").mkdir(parents=True)
+    (path / ".git" / "config").write_text(
+        f'[core]\n\tbare = false\n[remote "upstream"]\n\turl = /elsewhere\n'
+        f'[remote "origin"]\n\turl = {url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n'
+    )
+    return path
+
+
+def test_project_is_the_origin_remote_from_any_folder_of_a_clone(tmp_path):
+    from mimir.ingest.failures import project_of
+
+    repo = clone(tmp_path / "laptop-a" / "app", "git@github.com:Org/app.git")
+    (repo / "src" / "deep").mkdir(parents=True)
+    assert project_of(str(repo)) == "github.com/Org/app"
+    assert project_of(str(repo / "src" / "deep")) == "github.com/Org/app"
+    other = clone(tmp_path / "laptop-b" / "code" / "app", "https://github.com/Org/app")
+    assert project_of(str(other)) == project_of(str(repo))  # two clones, one project
+
+
+def test_project_follows_a_worktree_to_its_shared_config(tmp_path):
+    from mimir.ingest.failures import project_of
+
+    main = clone(tmp_path / "app", "git@github.com:Org/app.git")
+    gitdir = main / ".git" / "worktrees" / "feature"
+    gitdir.mkdir(parents=True)
+    (gitdir / "commondir").write_text("../..\n")
+    worktree = tmp_path / "app-feature"
+    worktree.mkdir()
+    (worktree / ".git").write_text(f"gitdir: {gitdir}\n")
+    assert project_of(str(worktree)) == "github.com/Org/app"
+
+
+def test_project_falls_back_to_the_folder_outside_a_clone(tmp_path):
+    from mimir.ingest.failures import project_of
+
+    assert project_of(str(tmp_path)) == str(tmp_path)
+    assert project_of(None) is None
+
+
+def test_failures_recorded_in_a_clone_are_tagged_with_its_remote(tmp_path):
+    repo = clone(tmp_path / "app", "git@github.com:Org/app.git")
+    ep = episode(("Bash", "make deploy", "make: *** [deploy] Error 1"), cwd=str(repo))
+    assert failed_calls(ep)[0].project == "github.com/Org/app"

@@ -456,14 +456,18 @@ memory.recall("flaky deploy", context={"agent": "claude-code"})  # only ingested
 **Failed commands become failures.** An episode's summary says what the agent
 ended up doing, not which commands broke on the way. So each tool call whose
 result reported an error is also stored as its own `failure` row: the command as
-the action, the error line as `failure_reason`, and the working directory as
-`project`. Skipped: non-zero exits that print no error (a `grep` with no match),
-and the file tools' in-session errors ("file has not been read yet"). Re-running
-replaces these rows instead of copying them: each id comes from the session and the call. Claude Code only for now; the Cursor reader
-doesn't read tool errors.
+the action, the error line as `failure_reason`, and the repo as `project`. The
+repo is named by its git remote (`github.com/your-org/your-repo`), read from
+`.git/config` with any credentials dropped, so every teammate's clone and every
+subfolder gets the same tag on a shared store. Outside a clone, `project` is the
+folder path. Skipped: non-zero exits that print no error (a `grep` with no
+match), and the file tools' in-session errors ("file has not been read yet").
+Re-running replaces these rows instead of copying them: each id comes from the
+session and the call. Claude Code only for now; the Cursor reader doesn't read
+tool errors.
 
 ```python
-memory.recall("deploy to staging", outcome="failure", context={"project": "/path/to/repo"})
+memory.recall("deploy to staging", outcome="failure", context={"project": "github.com/your-org/your-repo"})
 ```
 
 **Privacy.** Everything stays local. Tool inputs and outputs are cut to 200-character

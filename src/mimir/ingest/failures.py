@@ -2,7 +2,8 @@
 
 An episode's summary says what the agent ended up doing, never which command
 broke on the way. Each failed call is stored as its own failure row, tagged
-with the project, so the next session can be warned before it repeats it.
+with the project (the repo's git remote, so every clone agrees), so a later
+session can find it before repeating it.
 """
 
 from __future__ import annotations
@@ -11,6 +12,8 @@ import hashlib
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..models import Experience, Outcome
@@ -65,6 +68,63 @@ def scrub(text: str) -> str:
     return text
 
 
+def normalize_remote(url: str) -> str | None:
+    """``host/path`` for a git remote, the same for every way of cloning it.
+
+    ``git@github.com:Org/repo.git`` and ``https://user:token@github.com/Org/repo``
+    both give ``github.com/Org/repo``; credentials never survive. A local path
+    remote has no shared name and gives None.
+    """
+    url = url.strip()
+    if "://" in url:
+        m = re.match(r"^[\w.+-]+://(?:[^@/]*@)?([^/:@]+)(?::\d+)?/(.+)$", url)
+    else:
+        m = re.match(r"^(?:[^@/:]+@)?([^/:@]{2,}):(?!\\)(.+)$", url)  # scp-like; not C:\
+    if not m:
+        return None
+    path = re.sub(r"\.git$", "", m[2].strip("/"))
+    return f"{m[1].lower()}/{path}" if path else None
+
+
+@lru_cache(maxsize=256)
+def project_of(cwd: str | None) -> str | None:
+    """The repo's git remote when cwd is inside a clone, else cwd itself.
+
+    A folder path differs on every teammate's laptop; the remote is the same on
+    all of them, and on every subfolder of the repo. Reads .git/config directly,
+    so no git binary is needed and nothing in the repo is executed.
+    """
+    if not cwd:
+        return None
+    try:
+        config = git_config(Path(cwd))
+        text = config.read_text(encoding="utf-8", errors="replace") if config else ""
+    except OSError:
+        text = ""
+    remotes = dict(
+        re.findall(r'^\s*\[remote\s+"([^"]+)"\]\s*\n(?:[^\[]*?)^\s*url\s*=\s*(\S+)', text, re.M)
+    )
+    url = remotes.get("origin") or next(iter(remotes.values()), None)
+    return (normalize_remote(url) if url else None) or cwd
+
+
+def git_config(start: Path) -> Path | None:
+    for folder in (start, *start.parents):
+        dot_git = folder / ".git"
+        if dot_git.is_dir():
+            return dot_git / "config"
+        if dot_git.is_file():  # a worktree or submodule names its real git dir
+            m = re.match(r"gitdir:\s*(.+)", dot_git.read_text(encoding="utf-8").strip())
+            if not m:
+                return None
+            gitdir = (folder / m[1]).resolve()
+            common = gitdir / "commondir"
+            if common.is_file():
+                gitdir = (gitdir / common.read_text(encoding="utf-8").strip()).resolve()
+            return gitdir / "config"
+    return None
+
+
 def error_line(output: str) -> str | None:
     """The line of a failed call's output that says what went wrong.
 
@@ -91,7 +151,7 @@ class Failure:
     tool: str
     command: str  # preview of what was run
     error: str
-    project: str | None
+    project: str | None  # git remote (host/path), or the folder outside a clone
     call_id: str
     timestamp: datetime
 
@@ -116,7 +176,7 @@ def failed_calls(episode: Episode) -> list[Failure]:
                     call.name,
                     scrub(call.preview),
                     scrub(result.error),
-                    turn.cwd,
+                    project_of(turn.cwd),
                     result.id,
                     turn.timestamp,
                 )
