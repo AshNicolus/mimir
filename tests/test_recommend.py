@@ -258,6 +258,15 @@ def test_decay_works_without_fts(memory):
     assert memory.recommend("api latency").recommended_action == "new approach"
 
 
+def test_a_future_date_weighs_no_more_than_now(memory):
+    # Clock skew in an imported log must not inflate a row's weight in SQL.
+    record_aged(memory, "api latency", "skewed fix", days_ago=-30)
+    sql = memory.storage.aggregate_actions("api latency", half_life_days=30)
+    memory.storage.math_enabled = False  # the Python path clamps age at zero
+    py = memory.storage.aggregate_actions("api latency", half_life_days=30)
+    assert sql[0].weighted_total == pytest.approx(py[0].weighted_total)
+
+
 def seed_proven_vs_newcomer(memory):
     for _ in range(20):
         memory.record("api latency", "proven fix", outcome="success")

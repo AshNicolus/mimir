@@ -470,8 +470,8 @@ previews at read time, so full file contents and command output are never stored
 A failed command keeps its preview and one error line. Before anything is
 written, common credential shapes (bearer tokens, `password=` or `*_KEY=` values,
 passwords in URLs, well-known key prefixes) are masked in the task, the action,
-and the failed command, so a key pasted into a prompt isn't stored. The masking is
-best effort, so treat a shared store as you would shell history. `--model` only calls the Ollama server on
+and the failed command. The masking is best effort: a credential in a shape it
+doesn't know is stored as written, so treat a shared store as you would shell history. `--model` only calls the Ollama server on
 localhost; pick a model that runs locally.
 
 `--limit N` caps how many sessions a run processes, which is handy for a first

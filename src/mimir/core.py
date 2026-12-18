@@ -234,7 +234,7 @@ class Mimir:
         return self.storage.delete(experience_id)
 
     def recent(self, n: int = 10) -> list[Experience]:
-        """Return the n most recently recorded experiences, newest first.
+        """Return the n newest experiences by created_at (when each happened).
 
         Unlike recall() and recommend(), this includes superseded rows: it
         answers "what did I just record", not "what is still actionable".

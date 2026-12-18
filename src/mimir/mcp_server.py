@@ -270,7 +270,7 @@ def build_server(tools: MimirTools, name: str = "mimir"):
 
     @server.tool(annotations=read_only)
     def recent_experiences(n: int = 10) -> dict[str, Any]:
-        """List the most recently recorded experiences, newest first."""
+        """List the newest experiences, by when each happened, newest first."""
         return call(tools.recent_experiences, n)
 
     @server.tool(annotations=read_only)

@@ -894,8 +894,9 @@ mimir-ingest report                      # counts per category and failed calls
 
 It splits each session into episodes at 30-minute gaps. It then classifies
 each episode as `feature`, `fix`, `refactor`, or `other`, and stores one
-experience per episode. From Claude Code history it also stores each failed
-tool call as its own `failure` row, with `failure_reason`, `project` (the
+experience per episode. From Claude Code history it also stores each distinct
+failed tool call (the same command and error twice in one episode is one row)
+as its own `failure` row, with `failure_reason`, `project` (the
 repo's git remote), and `kind: "tool_failure"` in its context, and masks
 common credential shapes before writing. It writes to the same default path as the MCP server
 (`~/.mimir/memory.db`, or `MIMIR_DB_PATH`). An MCP-connected agent sees the
