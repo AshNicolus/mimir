@@ -5,7 +5,7 @@ consult that track record later. Several clients can point at one database: the
 store runs in SQLite WAL mode, whose locking is per-process, so concurrent
 readers and serialized writers work across separate processes too.
 
-Run it with the ``mimir-mcp`` console script, installed by the ``mcp`` extra.
+Run it with the ``mimir-mcp`` console script, which needs the ``mcp`` extra.
 
 The tool logic lives in :class:`MimirTools`, which never imports the MCP SDK, so
 it can be tested and reused on its own. :func:`build_server` is the thin layer
@@ -233,8 +233,8 @@ def build_server(tools: MimirTools, name: str = "mimir"):
     ) -> dict[str, Any]:
         """Record an approach that did not work, with the reason it failed.
 
-        Worth doing every time: this is what stops a future session repeating
-        the same dead end.
+        Worth doing every time: this is what lets a future session avoid the
+        same dead end.
         """
         return tools.record_failure(task, action, reason, context)
 
@@ -242,8 +242,8 @@ def build_server(tools: MimirTools, name: str = "mimir"):
     def recall_experiences(query: str, k: int = 5, outcome: str | None = None) -> dict[str, Any]:
         """Find past experiences relevant to a query, most relevant first.
 
-        Pass ``outcome="failure"`` to see only what has gone wrong before, which
-        is the fastest way to avoid a known dead end.
+        Pass ``outcome="failure"`` to see only what has gone wrong before, so a
+        known dead end can be avoided.
         """
         return tools.recall_experiences(query, k, outcome)
 
