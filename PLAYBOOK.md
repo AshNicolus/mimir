@@ -552,8 +552,8 @@ interface.
   restarts. `Mimir(":memory:")` is ephemeral, which is ideal for tests. Missing
   parent directories are created for you.
 - Concurrency. A file-backed store runs in SQLite WAL mode. Each reader thread
-  gets its own connection so reads scale across threads, while writes are
-  serialized. Reading and writing from several threads is safe.
+  gets its own connection so reads don't block each other, while writes are
+  serialized (how far throughput grows with threads depends on the SQLite build). Reading and writing from several threads is safe.
 - Many machines. Pass a `postgresql://` URL instead of a file path, after
   `pip install "mimir-learn[postgres]"`. Writers on many processes and machines
   can then share one store without serializing on a file, and keyword ranking
@@ -867,8 +867,8 @@ distiller = CallableDistiller(distill, name="claude-sonnet-5")
 ```
 
 Two constraints in that prompt earn their place. The action must be a
-generalizable summary rather than quoted transcript text, which keeps secrets
-out of the store and lets equivalent actions cluster. And the task should be
+generalizable summary rather than quoted transcript text, which makes secrets
+less likely to reach the store and lets equivalent actions cluster. And the task should be
 phrased generally, so future recall matches the whole family of similar tasks,
 not just this exact instance.
 
@@ -878,7 +878,8 @@ of how the conversation went.
 
 ### Backfilling from coding agent session logs
 
-Claude Code and Cursor already keep a raw history of every session. The
+Claude Code keeps a raw history of recent sessions (30 days by default; its
+`cleanupPeriodDays` setting changes that), and Cursor keeps its chat history. The
 `mimir-ingest` command, installed with `mimir-learn` and needing no extra, reads
 that history and writes it into a Mimir store through `record_conversation`.
 That way an agent can recall work it never explicitly recorded:
@@ -888,12 +889,16 @@ mimir-ingest run --dry-run               # print what would be stored; writes no
 mimir-ingest run                         # heuristic classification, no model needed
 mimir-ingest run --model qwen2.5:1.5b    # or classify with a local Ollama model
 mimir-ingest run --source cursor         # Cursor instead of Claude Code
-mimir-ingest report                      # counts per category from the store
+mimir-ingest report                      # counts per category and failed calls
 ```
 
 It splits each session into episodes at 30-minute gaps. It then classifies
 each episode as `feature`, `fix`, `refactor`, or `other`, and stores one
-experience per episode. It writes to the same default path as the MCP server
+experience per episode. From Claude Code history it also stores each distinct
+failed tool call (the same command and error twice in one episode is one row)
+as its own `failure` row, with `failure_reason`, `project` (the
+repo's git remote), and `kind: "tool_failure"` in its context, and masks
+common credential shapes before writing. It writes to the same default path as the MCP server
 (`~/.mimir/memory.db`, or `MIMIR_DB_PATH`). An MCP-connected agent sees the
 backfilled episodes immediately. Re-running is safe: the transcript-derived id
 updates an unchanged episode in place. An episode that has grown since the last
@@ -1061,7 +1066,7 @@ Pydantic installed. Add `embeddings` for meaning-based recall and `vector` for a
 faster vector index.
 
 **Is it safe from multiple threads?** Yes. A file-backed store uses WAL mode:
-reads scale across threads and writes are serialized.
+reads don't block each other and writes are serialized.
 
 **Recall gets slower when I add threads, on macOS.** Some SQLite builds slow
 down when several threads of one process run ranked full-text search at once.

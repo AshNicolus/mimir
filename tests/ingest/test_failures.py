@@ -160,3 +160,14 @@ def test_failures_recorded_in_a_clone_are_tagged_with_its_remote(tmp_path):
     repo = clone(tmp_path / "app", "git@github.com:Org/app.git")
     ep = episode(("Bash", "make deploy", "make: *** [deploy] Error 1"), cwd=str(repo))
     assert failed_calls(ep)[0].project == "github.com/Org/app"
+
+
+def test_store_failures_masks_credentials_in_the_task():
+    ep = episode(("Bash", "make deploy", "make: *** [deploy] Error 1"))
+    memory = Mimir(":memory:")
+    try:
+        store_failures(memory, ep, "deploy with TOKEN=abcdef123456 set")
+        [exp] = memory.recall("deploy", outcome="failure")
+        assert exp.task == "deploy with TOKEN=*** set"
+    finally:
+        memory.close()

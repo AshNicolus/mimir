@@ -76,7 +76,7 @@ def decay_recency_correct(half_life_days: float = 30) -> float:
 def attempts_proxy() -> dict[str, float]:
     """Mean attempts to first success, without memory and with recommend().
 
-    A proxy for the "cheaper" claim, not a measurement of tokens or money: each
+    A proxy for "fewer attempts", not a measurement of tokens or money: each
     attempt stands in for one try an agent pays for, in a scripted environment
     where exactly one action per task family works. The memoryless agent tries
     actions in a fixed order; the Mimir agent tries the recommendation first,

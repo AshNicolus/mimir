@@ -60,3 +60,23 @@ def test_episode_to_messages_preserves_role_and_text():
     ep = episode(task_text="hello")
     messages = episode_to_messages(ep)
     assert messages == [{"role": "user", "content": "hello"}]
+
+
+def test_credentials_in_the_task_and_action_are_masked_before_storing(memory):
+    key = "sk-proj-" + "a" * 32
+    bucketed = Bucketed(
+        category="fix",
+        task=f"use OPENAI_API_KEY={key} to call the model",
+        action=f"exported the key {key} and retried",
+        outcome=Outcome.SUCCESS,
+    )
+    exp = store_episode(memory, episode(), bucketed, "heuristic")
+    assert key not in exp.task and key not in exp.action
+    assert "OPENAI_API_KEY=***" in exp.task
+
+
+def test_episode_is_dated_when_the_work_happened_not_when_ingested(memory):
+    ep = episode()
+    bucketed = Bucketed(category="feature", task="t", action="a")
+    exp = store_episode(memory, ep, bucketed, "heuristic")
+    assert exp.created_at == ep.end

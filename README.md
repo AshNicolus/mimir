@@ -50,17 +50,12 @@ the number rises as more tickets confirm the fix.
 mimir-ingest run --dry-run   # show what Mimir would store from your history; writes nothing
 ```
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:b1d77e72c3e4d5badd17a314e05d6a26e579088d4272762e9f08e08d8d1c99d3 -->
-
 For Cursor:
 
 ```bash
 mimir-ingest run --source cursor --dry-run
 ```
 
-<!-- /coderabbit-ai-generated:v1 -->
 
 ---
 
@@ -81,14 +76,14 @@ Action:   Added Redis cache
 Outcome:  Success
 ```
 
-A month later, the agent has no meaningful understanding that this strategy worked. It solves the same class of problem from zero, every time.
+A month later, unless someone wrote it into a notes file, the agent has no record that this strategy worked, so it works the same class of problem out again.
 
 ## Why you need Mimir
 
-If you run agents on real work, you have seen these symptoms:
+If you run agents on real work, you may have seen these symptoms:
 
-- **The agent solves the same problem again and again.** It fixed a flaky deploy last week, and this week it works out the same fix again from scratch.
-- **It repeats mistakes.** An approach that failed three times gets tried a fourth time, because nothing remembers that it failed.
+- **The agent solves the same problem again.** It fixed a flaky deploy last week, and this week it works out the same fix again from scratch.
+- **It repeats mistakes across sessions.** An approach that failed in an earlier session gets tried again, because nothing recorded that it failed.
 - **Its knowledge lives in a hand-written file.** AGENTS.md and system prompts capture what you *told* it, not what it *learned*, and someone has to keep them current by hand.
 - **You can't answer "how often does this actually work?"** There is no track record behind the agent's choices, so there is nothing to trust, tune, or audit.
 
@@ -100,7 +95,7 @@ Mimir addresses this by giving the agent a track record. Every task it attempts 
 
 The aim is an agent that wastes fewer attempts on the task families it sees often, with a memory you can inspect: every recommendation cites the experiences behind it. In the bundled eval's scripted environment (`python -m benchmarks.eval`), recurring tasks take 1.5 attempts to succeed with `recommend()` against 2.25 without memory. That is a proxy on four made-up task families, not a token or dollar figure: whether real work saves anything depends on how often your tasks recur, what an attempt costs, and whether the agent consults the memory before acting.
 
-And it costs almost nothing to adopt: one `pip install`, a local SQLite file, no server, no LLM in the loop, and two calls (`record` after acting, `recall`/`recommend` before) wired into the agent loop you already have. If you already use Claude Code or Cursor, memory doesn't have to start empty: the bundled `mimir-ingest` command backfills it from the session history those tools have been keeping all along.
+And it costs almost nothing to adopt: one `pip install`, a local SQLite file, no server, no LLM in the loop, and two calls (`record` after acting, `recall`/`recommend` before) wired into the agent loop you already have. If you already use Claude Code or Cursor, memory doesn't have to start empty: the bundled `mimir-ingest` command backfills it from the session history those tools keep (Claude Code keeps 30 days by default).
 
 ## The idea
 
@@ -144,10 +139,10 @@ whether it worked.
 |---|---|---|
 | Holds | Rules and conventions | Every attempt: task, action, outcome |
 | Kept current by | Hand edits | Each recorded outcome; replace stale entries with `supersede()`, or set `half_life_days` to let old evidence fade |
-| Failures | Only if someone writes them down | Recorded with the reason; an action that has never worked is never recommended |
-| Token cost | The whole file, every session, growing with each rule | What each call returns: one recommendation, or the 5 most relevant attempts by default |
+| Failures | Only if someone writes them down | Recorded with the reason; an action that has only ever failed is never recommended |
+| Context use | The whole file, every session, growing with each rule | What each call returns (one recommendation, or 5 past attempts by default), plus the MCP tool list, about 1,000 tokens per session |
 | Team state | One repo's notes, as of the last edit | One shared store (SQLite on one machine, Postgres across many): what has been tried, what worked, what is a dead end |
-| Trust | Whatever the file says | A confidence from real counts, citing the experiences behind it |
+| Trust | Whatever the file says | A confidence computed from the recorded outcomes, citing the experiences behind it |
 
 Use both: AGENTS.md for what doesn't change ("use FastAPI"), Mimir for what the
 evidence decides ("the Redis fix works here; the pool-size bump doesn't").
@@ -157,8 +152,8 @@ evidence decides ("the Redis fix works here; the pool-size bump doesn't").
 Mimir is built as a **modular monolith Python library**, not a microservice swarm or managed cloud product. The library is the product.
 
 - **No LLM and no web server required for v1.** Storage, retrieval, and ranking come first. Reflection sits behind an interface, so an LLM can be plugged in but is never required.
-- **Pluggable seams.** Storage and embeddings are interfaces, and every write goes through one method, so scaling up (SQLite → Postgres → async reflection → Redis cache) is meant to be a swap, not a rewrite.
-- **Derived knowledge is rebuildable.** Strategies and reflections are computed from raw experiences and can always be regenerated.
+- **Pluggable seams.** Storage and embeddings are interfaces, and every new experience is stored through one method, so scaling up (SQLite → Postgres → async reflection → Redis cache) is meant to be a swap, not a rewrite.
+- **Derived knowledge is rebuildable.** Reflections are computed from raw experiences and can always be regenerated; so will strategies, planned for 0.4.0.
 - **Failures are first-class.** Learning from what *didn't* work is treated as importantly as what did.
 
 ## Architecture
@@ -168,20 +163,20 @@ Mimir is built as a **modular monolith Python library**, not a microservice swar
                │                         │                          │
                ▼                         ▼                          ▼
 ┌────────────────────────────────────────────────────────────┐
-│  Public API   Mimir()  .record() .recall() .recommend()     │
+│  Public API   Mimir()  .record() .recall() .recommend()    │
 ├────────────────────────────────────────────────────────────┤
-│  Write chokepoint   ──►  [validation / provenance hook]      │   single write path
+│  Write chokepoint   ──►  [validation]                      │   single write path
 ├──────────────┬───────────────┬─────────────────────────────┤
 │  Episodic    │  Reflection   │  Recommendation             │
 │  Engine      │  Engine       │  Engine                     │
-│  (record/    │  (reflect/    │  (recommend / rank /         │
-│   recall)    │   extract)    │   confidence)               │
+│  (record/    │  (reflect)    │  (recommend / rank /        │
+│   recall)    │               │   confidence)               │
 ├──────────────┴───────────────┴─────────────────────────────┤
-│  Retrieval layer        (keyword + optional vector hybrid)   │
+│  Retrieval layer        (keyword + optional vector hybrid) │
 ├────────────────────────────────────────────────────────────┤
-│  Storage interface      SQLite (v1) · Postgres (v2) · …      │   pluggable
+│  Storage interface      SQLite (v1) · Postgres (v2) · …    │   pluggable
 ├────────────────────────────────────────────────────────────┤
-│  Embedding provider     none (default) · local · API        │   pluggable
+│  Embedding provider     none (default) · your own class    │   pluggable
 └────────────────────────────────────────────────────────────┘
 ```
 
@@ -222,7 +217,7 @@ That one install is the whole toolkit, all sharing one store:
 Optional extras (keyword recall and recommendations work without any of them):
 
 ```bash
-pip install "mimir-learn[embeddings]"  # local embeddings for semantic recall
+pip install "mimir-learn[embeddings]"  # sentence-transformers, to write a local embedder
 pip install "mimir-learn[vector]"      # sqlite-vec ANN index for fast vector search
 pip install "mimir-learn[mcp]"         # MCP server for Claude Code, Codex, and friends
 pip install "mimir-learn[postgres]"    # Postgres backend for many agents writing at once
@@ -265,7 +260,7 @@ pip install --pre --index-url https://test.pypi.org/simple/ \
 
 The extra index is there because TestPyPI doesn't host Mimir's dependencies. Bump `version` in `pyproject.toml` (and the three versions in `server.json`, which a test checks) on `main` when work on a new release starts, so staging builds are numbered as pre-releases of that version.
 
-**Requirements:** Python 3.10 or newer, tested in CI on 3.10 through 3.14 on Linux, and on 3.10 and 3.14 on macOS and Windows. Supporting the older end matters for agents, which run on whatever Python their host ships, and 3.10 is still the default on several current Linux distributions. There are no required external services: storage is a local SQLite file, and semantic search is an optional extra.
+**Requirements:** Python 3.10 or newer, tested in CI on 3.10 through 3.14 on Linux, and on 3.10 and 3.14 on macOS and Windows. Supporting the older end matters for agents, which run on whatever Python their host ships, and Ubuntu 22.04 LTS, still widely deployed, ships 3.10. There are no required external services: storage is a local SQLite file, and semantic search is an optional extra.
 
 ## Quick start
 
@@ -289,7 +284,7 @@ memory.record_failure(
 )
 
 for exp in memory.recall("login is slow", k=5):
-    print(exp.action, exp.outcome, exp.score)
+    print(exp.action, exp.outcome.value, exp.score)
 
 print(memory.recommend("login times out under load"))
 ```
@@ -417,7 +412,7 @@ mimir-ingest run --dry-run               # print what would be stored; writes no
 mimir-ingest run                         # ingest Claude Code history, no model needed
 mimir-ingest run --source cursor         # or Cursor's
 mimir-ingest run --model qwen2.5:1.5b    # classify with a local Ollama model instead
-mimir-ingest report                      # counts per category, straight from the store
+mimir-ingest report                      # counts per category and failed calls
 ```
 
 It writes to the same store as `mimir-mcp` (`~/.mimir/memory.db`, or
@@ -450,7 +445,7 @@ call. Their context (`agent`, `session_id`, `category`, and `distiller`) lets yo
 keep them apart:
 
 ```python
-memory.recall("flaky deploy", context={"agent": "claude-code"})  # only ingested work
+memory.recall("flaky deploy", context={"agent": "claude-code"})  # only ingested Claude Code work
 ```
 
 **Failed commands become failures.** An episode's summary says what the agent
@@ -462,7 +457,7 @@ repo is named by its git remote (`github.com/your-org/your-repo`), read from
 subfolder gets the same tag on a shared store. Outside a clone, `project` is the
 folder path. Skipped: non-zero exits that print no error (a `grep` with no
 match), and the file tools' in-session errors ("file has not been read yet").
-Re-running replaces these rows instead of copying them: each id comes from the
+The same failure twice in one episode is stored once. Re-running replaces these rows instead of copying them: each id comes from the
 session and the call. Claude Code only for now; the Cursor reader doesn't read
 tool errors.
 
@@ -470,13 +465,14 @@ tool errors.
 memory.recall("deploy to staging", outcome="failure", context={"project": "github.com/your-org/your-repo"})
 ```
 
-**Privacy.** Everything stays local. Tool inputs and outputs are cut to 200-character
+**Privacy.** Nothing is sent anywhere except the store you point it at. Tool inputs and outputs are cut to 200-character
 previews at read time, so full file contents and command output are never stored.
-A failed command keeps its preview and one error line, with common credential
-shapes (bearer tokens, `password=` or `*_KEY=` values, passwords in URLs, well-known
-key prefixes) masked before it is written. The masking is best effort, so treat a
-shared store as you would shell history. `--model` only ever calls a locally
-running Ollama, never a hosted API.
+A failed command keeps its preview and one error line. Before anything is
+written, common credential shapes (bearer tokens, `password=` or `*_KEY=` values,
+passwords in URLs, well-known key prefixes) are masked in the task, the action,
+and the failed command. The masking is best effort: a credential in a shape it
+doesn't know is stored as written, so treat a shared store as you would shell history. `--model` only calls the Ollama server on
+localhost; pick a model that runs locally.
 
 `--limit N` caps how many sessions a run processes, which is handy for a first
 trial. Codex support is planned for 0.3.1, once its log format is confirmed
@@ -485,7 +481,8 @@ against real samples.
 **Measure it on your own history.** `benchmarks/replay_history.py` (in the repo,
 not the package) replays your Claude Code sessions in timestamp order. It reports
 how often the agent repeated a failure it had already hit in an earlier episode,
-and what those steps cost, using the token usage Claude Code logs. It also
+and what those steps cost in tokens processed, from the usage Claude Code logs
+(most are cache reads, billed at a fraction of the input price). It also
 measures one candidate way of using the recorded failures, showing the top
 matches for each prompt, where Mimir only knows what had been recorded before
 that moment. It prints counts only and never touches your store.
@@ -633,7 +630,6 @@ usually offer pgvector; on your own server, install it first.
 
 | Release | Planned |
 |---|---|
-| **0.3.0** | `mimir-ingest` stores each failed tool call from Claude Code history as a failure, so `recall` can surface it; a replay benchmark that measures repeated failures on your own history |
 | **0.3.1** | Codex session backfill in `mimir-ingest`, alongside Claude Code and Cursor |
 | **0.4.0** | Strategy extraction (phase 4): turn experiences into reusable strategies with confidence. Reflections feed back into `recall()` and `recommend()` |
 | **Later** | Async worker for the batch reflection engine, and a Redis cache for hot experiences (scaling path steps 3 and 4) |
@@ -649,17 +645,19 @@ usually offer pgvector; on your own server, install it first.
 | **5: Recommendation engine** | `recommend()`: rank strategies for a new task | ✅ Beta-posterior confidence over relevance/recency-weighted evidence, pluggable action clustering (non-LLM) |
 | **6: Shared org memory** | Multiple agents learn from a shared store | ✅ MCP server over a shared SQLite file, or a Postgres backend for writers on many machines |
 | **Session backfill** | `mimir-ingest`: turn existing coding-agent session logs into experiences | ✅ Claude Code and Cursor; Codex planned for 0.3.1 |
+| **Failure memory from history** | `mimir-ingest` stores failed Claude Code tool calls (those whose output reports an error) as failures, tagged with the repo | ✅ Done |
+| **History replay** | `benchmarks/replay_history.py`: count repeated failures on your own Claude Code history | ✅ Done |
 | **Hybrid retrieval** | Keyword + vector recall, optional sqlite-vec ANN index | ✅ Done |
 | **Reliability** | Versioned schema with a migration runner; staleness via `superseded_by` and time decay | ✅ Done |
 | **Quality eval** | Labeled recall@k / MRR / recommendation-accuracy / decay / attempts-proxy gate in CI | ✅ Done |
-| **Concurrency** | Per-thread connections so reads scale under WAL, writes serialized | ✅ Done |
+| **Concurrency** | Per-thread connections under WAL, so reads don't block each other; writes serialized | ✅ Done |
 | **Runtime support** | Run on the Python versions agent hosts actually ship, across Linux, macOS, and Windows | ✅ Python 3.10 and newer |
 
 ## Scaling path
 
 Mimir starts as a single SQLite file and grows by swapping seams, no rewrites:
 
-1. **v1**: SQLite, in-process; WAL with per-thread connections so reads scale across threads while writes serialize.
+1. **v1**: SQLite, in-process; WAL with per-thread connections, so reads don't block each other while writes serialize. How far read throughput grows with threads depends on the SQLite build; see the Playbook.
 2. **v2**: Postgres backend for concurrent multi-agent writes, with a pgvector HNSW index for vector recall. ✅ Done.
 3. **v3**: extract the (slow, batch) reflection engine into an async worker.
 4. **v4**: Redis cache for hot/recent experiences on the read path.

@@ -203,7 +203,7 @@ def store_failures(memory: Mimir, episode: Episode, task: str) -> int:
         memory.write(
             Experience(
                 id=failure_id(episode.session_id, f.call_id),
-                task=task,
+                task=scrub(task),
                 action=f.action,
                 outcome=Outcome.FAILURE,
                 score=0.0,

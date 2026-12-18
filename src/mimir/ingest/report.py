@@ -1,5 +1,5 @@
-"""Aggregate insights over stored, bucketed episodes: real counts from the
-store, not a model-generated narrative.
+"""Aggregate insights over the store: real counts per category, plus the failed
+calls ingest recorded, not a model-generated narrative.
 """
 
 from __future__ import annotations
@@ -18,8 +18,12 @@ def build_report(memory: Mimir, limit: int = 10_000) -> str:
         return "No experiences stored yet."
 
     by_category: dict[str, list[Experience]] = defaultdict(list)
+    failed_calls = []
     for exp in experiences:
-        by_category[exp.context.get("category", UNCATEGORIZED)].append(exp)
+        if exp.context.get("kind") == "tool_failure":
+            failed_calls.append(exp)  # one command, not a piece of work: counted apart
+        else:
+            by_category[exp.context.get("category", UNCATEGORIZED)].append(exp)
 
     lines = [f"{len(experiences)} experiences across {len(by_category)} categories:", ""]
     for category, exps in sorted(by_category.items(), key=lambda kv: -len(kv[1])):
@@ -29,8 +33,13 @@ def build_report(memory: Mimir, limit: int = 10_000) -> str:
         top_action, top_count = Counter(e.action for e in exps).most_common(1)[0]
         top_agent, _ = Counter(e.context.get("agent", "unknown") for e in exps).most_common(1)[0]
         lines.append(
-            f"[{category}] {len(exps)} episodes "
+            f"[{category}] {len(exps)} experiences "
             f"({successes} success / {failures} failure / {partials} partial), "
             f"most common action: {top_action!r} ({top_count}x), mostly from {top_agent}"
+        )
+    if failed_calls:
+        top_call, top_count = Counter(e.action for e in failed_calls).most_common(1)[0]
+        lines.append(
+            f"[failed calls] {len(failed_calls)} recorded, most common: {top_call!r} ({top_count}x)"
         )
     return "\n".join(lines)

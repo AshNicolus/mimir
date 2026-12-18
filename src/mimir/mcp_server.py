@@ -190,11 +190,20 @@ def build_server(tools: MimirTools, name: str = "mimir"):
     """
     try:
         from mcp.server import MCPServer
+        from mcp.server.mcpserver.exceptions import ToolError
         from mcp.types import ToolAnnotations
     except ImportError:  # pragma: no cover - exercised only without the extra
         raise ImportError(
             "the MCP server needs the mcp extra: pip install 'mimir-learn[mcp]'"
         ) from None
+
+    def call(fn, *args):
+        # mcp hides the text of any other exception from the client; a rejected
+        # argument should tell the model what to send instead.
+        try:
+            return fn(*args)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
 
     server = MCPServer(
         name=name,
@@ -222,7 +231,7 @@ def build_server(tools: MimirTools, name: str = "mimir"):
         partial. ``score`` (0 to 1) defaults from the outcome. Put stable tags
         like repo, language, or service in ``context`` so it can be filtered later.
         """
-        return tools.record_experience(task, action, outcome, score, context)
+        return call(tools.record_experience, task, action, outcome, score, context)
 
     @server.tool(annotations=writes)
     def record_failure(
@@ -236,7 +245,7 @@ def build_server(tools: MimirTools, name: str = "mimir"):
         Worth doing every time: this is what lets a future session avoid the
         same dead end.
         """
-        return tools.record_failure(task, action, reason, context)
+        return call(tools.record_failure, task, action, reason, context)
 
     @server.tool(annotations=read_only)
     def recall_experiences(query: str, k: int = 5, outcome: str | None = None) -> dict[str, Any]:
@@ -245,28 +254,29 @@ def build_server(tools: MimirTools, name: str = "mimir"):
         Pass ``outcome="failure"`` to see only what has gone wrong before, so a
         known dead end can be avoided.
         """
-        return tools.recall_experiences(query, k, outcome)
+        return call(tools.recall_experiences, query, k, outcome)
 
     @server.tool(annotations=read_only)
     def recommend_action(task: str, explore: bool = False) -> dict[str, Any]:
         """Suggest the action with the best track record for a task.
 
-        Confidence is a conservative success rate from past outcomes, so it is
-        safe to threshold on (for example, reuse above 0.7). Actions that have
+        Confidence is a conservative lower bound on the success rate of the
+        recorded outcomes, so a threshold (for example, reuse above 0.7) errs
+        toward caution; it is only as good as those outcomes. Actions that have
         only ever failed are never suggested. Set ``explore`` to sample a
         promising but less proven action instead of always the safest one.
         """
-        return tools.recommend_action(task, explore)
+        return call(tools.recommend_action, task, explore)
 
     @server.tool(annotations=read_only)
     def recent_experiences(n: int = 10) -> dict[str, Any]:
-        """List the most recently recorded experiences, newest first."""
-        return tools.recent_experiences(n)
+        """List the newest experiences, by when each happened, newest first."""
+        return call(tools.recent_experiences, n)
 
     @server.tool(annotations=read_only)
     def memory_stats() -> dict[str, Any]:
         """Report how many experiences are stored and where the database lives."""
-        return tools.memory_stats()
+        return call(tools.memory_stats)
 
     return server
 

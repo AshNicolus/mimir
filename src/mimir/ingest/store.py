@@ -10,6 +10,7 @@ from ..core import Mimir
 from ..distill import Distiller, Draft
 from ..models import Experience
 
+from .failures import scrub
 from .fallback import infer_outcome
 from .models import Bucketed, Episode
 
@@ -41,10 +42,13 @@ def store_episode(
 ) -> Experience | None:
     # We infer the outcome, we do not observe it, so it belongs on the draft
     # (mimir-learn's "best guess" side), never asserted as ground truth.
-    resolved = (
-        bucketed
-        if bucketed.outcome is not None
-        else bucketed.model_copy(update={"outcome": infer_outcome(episode)})
+    resolved = bucketed.model_copy(
+        update={
+            "outcome": bucketed.outcome or infer_outcome(episode),
+            # an opening prompt can carry a pasted key; mask it before it is stored
+            "task": scrub(bucketed.task),
+            "action": scrub(bucketed.action),
+        }
     )
     messages = episode_to_messages(episode)
     return memory.record_conversation(
@@ -53,4 +57,5 @@ def store_episode(
         # "agent", not "source": record_conversation reserves context["source"]
         # for its own provenance ("transcript") and overwrites it unconditionally.
         context={"agent": episode.source, "session_id": episode.session_id},
+        created_at=episode.end,  # so recency and decay see when the work happened
     )

@@ -226,3 +226,10 @@ def test_calling_a_tool_through_the_server_writes_to_the_store(server, tools):
         )
     )
     assert tools.memory_stats()["total_experiences"] == 1
+
+
+def test_a_rejected_argument_reaches_the_model_with_its_reason(server):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    with pytest.raises(ToolError, match="score"):
+        asyncio.run(server.call_tool("record_experience", {"task": "t", "action": "a", "score": 3}))

@@ -567,7 +567,7 @@ class SQLiteStorage(Storage):
             weight = "s / (1.0 + s)"
             params: list[object] = [match]
             if decay:
-                weight += " * pow(2.0, -(julianday('now') - julianday(created_at)) / ?)"
+                weight += " * pow(2.0, -max(julianday('now') - julianday(created_at), 0.0) / ?)"
                 params = [half_life_days, match]
             with self.reading() as conn:
                 rows = conn.execute(
