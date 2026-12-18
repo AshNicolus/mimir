@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from mimir import Mimir, mcp_server
 from mimir.ingest import cli
-from mimir.ingest.models import Turn
+from mimir.ingest.models import ToolCall, Turn
 
 BASE = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
@@ -83,3 +83,35 @@ def test_main_parses_report_subcommand(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["mimir-ingest", "--db", str(tmp_path / "test.db"), "report"])
     cli.main()
     assert "experiences" in capsys.readouterr().out
+
+
+def failing_sessions():
+    call = ToolCall("Bash", "ssh deploy@host ./deploy.sh", id="c1")
+    result = ToolCall("tool_result", "", id="c1", error="Host key verification failed.")
+    return {
+        "session-2": [
+            Turn(role="user", text="deploy to staging", timestamp=BASE),
+            Turn("assistant", "", BASE + timedelta(seconds=1), [call]),
+            Turn("user", "", BASE + timedelta(seconds=2), [result], cwd="/work/app"),
+        ]
+    }
+
+
+def test_run_also_stores_failed_calls(tmp_path, monkeypatch):
+    monkeypatch.setitem(cli.READERS, "claude-code", failing_sessions)
+    db = str(tmp_path / "test.db")
+    cli.run(run_args(db))
+    memory = Mimir(db)
+    try:
+        [failure] = memory.recall("deploy staging", outcome="failure")
+        assert failure.action == "Bash: ssh deploy@host ./deploy.sh"
+    finally:
+        memory.close()
+
+
+def test_dry_run_lists_failed_calls(tmp_path, monkeypatch, capsys):
+    monkeypatch.setitem(cli.READERS, "claude-code", failing_sessions)
+    cli.run(run_args(str(tmp_path / "test.db"), dry_run=True))
+    assert "failed: Bash: ssh deploy@host ./deploy.sh -> Host key verification failed." in (
+        capsys.readouterr().out
+    )
