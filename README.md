@@ -453,8 +453,8 @@ previews at read time, so full file contents and command output are never stored
 `--model` only ever calls a locally running Ollama, never a hosted API.
 
 `--limit N` caps how many sessions a run processes, which is handy for a first
-trial. Codex support is planned once its log format is confirmed against real
-samples.
+trial. Codex support is planned for 0.3.1, once its log format is confirmed
+against real samples.
 
 ## Recommendations
 
@@ -587,15 +587,25 @@ usually offer pgvector; on your own server, install it first.
 
 ## Roadmap
 
+### Next releases
+
+| Release | Planned |
+|---|---|
+| **0.3.1** | Codex session backfill in `mimir-ingest`, alongside Claude Code and Cursor |
+| **0.4.0** | Strategy extraction (phase 4): turn experiences into reusable strategies with confidence. Reflections feed back into `recall()` and `recommend()` |
+| **Later** | Async worker for the batch reflection engine, and a Redis cache for hot experiences (scaling path steps 3 and 4) |
+
+### Built so far
+
 | Phase | Goal | Status |
 |---|---|---|
 | **1: Episodic memory** | `record()` / `recall()`, outcome tracking, SQLite backend | ✅ Done |
 | **2: Failure memory** | `record_failure()`, failures queried separately | ✅ Done |
-| **3: Reflection engine** | `reflect()`: synthesize patterns across experiences (pluggable, LLM optional) | ✅ Stored as reflections; does not yet feed back into ranking |
-| **4: Strategy extraction** | Turn experiences into reusable strategies with confidence | Planned |
+| **3: Reflection engine** | `reflect()`: synthesize patterns across experiences (pluggable, LLM optional) | ✅ Stored as reflections; feeding them into ranking is planned for 0.4.0 |
+| **4: Strategy extraction** | Turn experiences into reusable strategies with confidence | Planned for 0.4.0 |
 | **5: Recommendation engine** | `recommend()`: rank strategies for a new task | ✅ Beta-posterior confidence over relevance/recency-weighted evidence, pluggable action clustering (non-LLM) |
 | **6: Shared org memory** | Multiple agents learn from a shared store | ✅ MCP server over a shared SQLite file, or a Postgres backend for writers on many machines |
-| **Session backfill** | `mimir-ingest`: turn existing coding-agent session logs into experiences | ✅ Claude Code and Cursor; Codex planned |
+| **Session backfill** | `mimir-ingest`: turn existing coding-agent session logs into experiences | ✅ Claude Code and Cursor; Codex planned for 0.3.1 |
 | **Hybrid retrieval** | Keyword + vector recall, optional sqlite-vec ANN index | ✅ Done |
 | **Reliability** | Versioned schema with a migration runner; staleness via `superseded_by` and time decay | ✅ Done |
 | **Quality eval** | Labeled recall@k / MRR / recommendation-accuracy / decay / attempts-proxy gate in CI | ✅ Done |
@@ -625,10 +635,10 @@ What works today, with no LLM anywhere in the read or write path:
 - **A Postgres backend**, for many agents on many machines writing to one store at once, ranking identically to SQLite, with a pgvector index for vector recall.
 - **Conversation distillation** behind a pluggable seam, for turning a finished transcript into an experience.
 - **Session backfill**, `mimir-ingest`, so memory starts from your existing Claude Code and Cursor history instead of empty.
-- **Reflection**, `reflect()`, synthesizing a pattern across a set of experiences behind the same kind of pluggable seam. Stored as a `Reflection`, and rebuildable rather than authoritative; it does not yet feed back into `recall()` or `recommend()`.
+- **Reflection**, `reflect()`, synthesizing a pattern across a set of experiences behind the same kind of pluggable seam. Stored as a `Reflection`, and rebuildable rather than authoritative; feeding it back into `recall()` and `recommend()` is planned for 0.4.0.
 - **Reliability**: versioned schema with a migration runner, concurrent reads under WAL, and a recall@k / recommendation-accuracy gate in CI.
 
-Not built yet: materialized strategy rows. See the [Playbook](PLAYBOOK.md) for a basic-to-advanced guide, or run the whole loop yourself in the [demo notebook](https://github.com/AshNicolus/mimir/blob/main/examples/mimir_demo.ipynb). APIs may still change before `1.0`. Feedback and ideas welcome.
+Not built yet: materialized strategy rows, planned for 0.4.0 (see the Roadmap above). See the [Playbook](PLAYBOOK.md) for a basic-to-advanced guide, or run the whole loop yourself in the [demo notebook](https://github.com/AshNicolus/mimir/blob/main/examples/mimir_demo.ipynb). APIs may still change before `1.0`. Feedback and ideas welcome.
 
 ## License
 
