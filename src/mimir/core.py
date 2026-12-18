@@ -7,6 +7,7 @@ import json
 import random
 import threading
 from collections import OrderedDict
+from datetime import datetime
 
 from .clustering import ActionClusterer
 from .distill import Distiller, transcript_id
@@ -105,6 +106,7 @@ class Mimir:
         outcome: str | Outcome | None = None,
         score: float | None = None,
         context: dict | None = None,
+        created_at: datetime | None = None,
     ) -> Experience | None:
         """Distill a finished conversation into one experience.
 
@@ -135,6 +137,7 @@ class Mimir:
             outcome=final,
             score=score,
             context=ctx,
+            **({"created_at": created_at} if created_at else {}),  # when it happened, if known
         )
         return self.write(exp)
 
