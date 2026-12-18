@@ -17,6 +17,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+from ..failures import error_line
 from ..models import Episode, ToolCall, Turn
 from ..segment import segment
 
@@ -74,15 +75,36 @@ def parse_entry(entry: dict) -> Turn | None:
                 text_parts.append(block.get("text", ""))
             elif block_type == "tool_use":
                 name = block.get("name", "unknown")
-                tool_calls.append(ToolCall(name=name, preview=preview_of(block.get("input"))))
+                tool_input = block.get("input")
+                if name == "Bash" and isinstance(tool_input, dict) and "command" in tool_input:
+                    tool_input = tool_input["command"]  # the command itself, not its JSON wrapper
+                call = ToolCall(name=name, preview=preview_of(tool_input), id=block.get("id"))
+                tool_calls.append(call)
             elif block_type == "tool_result":
-                preview = preview_of(block.get("content"))
-                tool_calls.append(ToolCall(name="tool_result", preview=preview))
+                content = block.get("content")
+                # Read from the full output, before the preview cuts a traceback's last line.
+                error = error_line(text_of(content)) if block.get("is_error") else None
+                tool_calls.append(
+                    ToolCall(
+                        name="tool_result",
+                        preview=preview_of(content),
+                        id=block.get("tool_use_id"),
+                        error=error,
+                    )
+                )
 
     text = "\n".join(p for p in text_parts if p)
     if not text and not tool_calls:
         return None
-    return Turn(role=role, text=text, timestamp=timestamp, tool_calls=tool_calls)
+    return Turn(
+        role=role, text=text, timestamp=timestamp, tool_calls=tool_calls, cwd=entry.get("cwd")
+    )
+
+
+def text_of(content: object) -> str:
+    if isinstance(content, list):
+        return "\n".join(b.get("text", "") for b in content if isinstance(b, dict))
+    return content if isinstance(content, str) else ""
 
 
 def preview_of(value: object) -> str:

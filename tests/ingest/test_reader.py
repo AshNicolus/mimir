@@ -54,3 +54,29 @@ def test_parse_timestamp_handles_zulu_suffix():
 def test_parse_timestamp_rejects_garbage():
     assert parse_timestamp("not a date") is None
     assert parse_timestamp(None) is None
+
+
+def entry(role, content, **extra):
+    message = {"role": role, "content": content}
+    return {"timestamp": "2026-01-01T10:00:00Z", "message": message, **extra}
+
+
+def test_bash_call_previews_the_command_and_keeps_its_id():
+    block = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "make test"}}
+    [call] = parse_entry(entry("assistant", [block])).tool_calls
+    assert (call.preview, call.id) == ("make test", "t1")
+
+
+def test_failed_tool_result_carries_its_error_line_and_the_cwd():
+    output = 'Traceback (most recent call last):\n  File "x.py"\n' + "x" * 300 + "\nKeyError: 'gpu'"
+    block = {"type": "tool_result", "tool_use_id": "t1", "is_error": True, "content": output}
+    turn = parse_entry(entry("user", [block], cwd="/work/app"))
+    [result] = turn.tool_calls
+    # read from the full output: the 200-character preview has already cut this line off
+    assert result.error == "KeyError: 'gpu'"
+    assert result.id == "t1" and turn.cwd == "/work/app"
+
+
+def test_successful_tool_result_has_no_error():
+    block = {"type": "tool_result", "tool_use_id": "t1", "content": "error handling looks fine"}
+    assert parse_entry(entry("user", [block])).tool_calls[0].error is None

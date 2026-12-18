@@ -453,13 +453,43 @@ keep them apart:
 memory.recall("flaky deploy", context={"agent": "claude-code"})  # only ingested work
 ```
 
+**Failed commands become failures.** An episode's summary says what the agent
+ended up doing, not which commands broke on the way. So each tool call whose
+result reported an error is also stored as its own `failure` row: the command as
+the action, the error line as `failure_reason`, and the working directory as
+`project`. Skipped: non-zero exits that print no error (a `grep` with no match),
+and the file tools' in-session errors ("file has not been read yet"). Re-running
+replaces these rows instead of copying them: each id comes from the session and the call. Claude Code only for now; the Cursor reader
+doesn't read tool errors.
+
+```python
+memory.recall("deploy to staging", outcome="failure", context={"project": "/path/to/repo"})
+```
+
 **Privacy.** Everything stays local. Tool inputs and outputs are cut to 200-character
 previews at read time, so full file contents and command output are never stored.
-`--model` only ever calls a locally running Ollama, never a hosted API.
+A failed command keeps its preview and one error line, with common credential
+shapes (bearer tokens, `password=` or `*_KEY=` values, passwords in URLs, well-known
+key prefixes) masked before it is written. The masking is best effort, so treat a
+shared store as you would shell history. `--model` only ever calls a locally
+running Ollama, never a hosted API.
 
 `--limit N` caps how many sessions a run processes, which is handy for a first
 trial. Codex support is planned for 0.3.1, once its log format is confirmed
 against real samples.
+
+**Measure it on your own history.** `benchmarks/replay_history.py` (in the repo,
+not the package) replays your Claude Code sessions in timestamp order. It reports
+how often the agent repeated a failure it had already hit in an earlier episode,
+and what those steps cost, using the token usage Claude Code logs. It also
+measures one candidate way of using the recorded failures, showing the top
+matches for each prompt, where Mimir only knows what had been recorded before
+that moment. It prints counts only and never touches your store.
+
+```bash
+git clone https://github.com/AshNicolus/mimir && cd mimir && pip install -e .
+python -m benchmarks.replay_history
+```
 
 ## Recommendations
 
@@ -599,6 +629,7 @@ usually offer pgvector; on your own server, install it first.
 
 | Release | Planned |
 |---|---|
+| **0.3.0** | `mimir-ingest` stores each failed tool call from Claude Code history as a failure, so `recall` can surface it; a replay benchmark that measures repeated failures on your own history |
 | **0.3.1** | Codex session backfill in `mimir-ingest`, alongside Claude Code and Cursor |
 | **0.4.0** | Strategy extraction (phase 4): turn experiences into reusable strategies with confidence. Reflections feed back into `recall()` and `recommend()` |
 | **Later** | Async worker for the batch reflection engine, and a Redis cache for hot experiences (scaling path steps 3 and 4) |
