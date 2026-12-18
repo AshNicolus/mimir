@@ -470,7 +470,7 @@ shared store as you would shell history. `--model` only ever calls a locally
 running Ollama, never a hosted API.
 
 `--limit N` caps how many sessions a run processes, which is handy for a first
-trial. Codex support is planned for 0.3.2, once its log format is confirmed
+trial. Codex support is planned for 0.3.1, once its log format is confirmed
 against real samples.
 
 **Measure it on your own history.** `benchmarks/replay_history.py` (in the repo,
@@ -621,8 +621,8 @@ usually offer pgvector; on your own server, install it first.
 
 | Release | Planned |
 |---|---|
-| **0.3.1** | `mimir-ingest` stores each failed tool call from Claude Code history as a failure, so `recall` can surface it; a replay benchmark that measures repeated failures on your own history |
-| **0.3.2** | Codex session backfill in `mimir-ingest`, alongside Claude Code and Cursor |
+| **0.3.0** | `mimir-ingest` stores each failed tool call from Claude Code history as a failure, so `recall` can surface it; a replay benchmark that measures repeated failures on your own history |
+| **0.3.1** | Codex session backfill in `mimir-ingest`, alongside Claude Code and Cursor |
 | **0.4.0** | Strategy extraction (phase 4): turn experiences into reusable strategies with confidence. Reflections feed back into `recall()` and `recommend()` |
 | **Later** | Async worker for the batch reflection engine, and a Redis cache for hot experiences (scaling path steps 3 and 4) |
 
@@ -636,7 +636,7 @@ usually offer pgvector; on your own server, install it first.
 | **4: Strategy extraction** | Turn experiences into reusable strategies with confidence | Planned for 0.4.0 |
 | **5: Recommendation engine** | `recommend()`: rank strategies for a new task | ✅ Beta-posterior confidence over relevance/recency-weighted evidence, pluggable action clustering (non-LLM) |
 | **6: Shared org memory** | Multiple agents learn from a shared store | ✅ MCP server over a shared SQLite file, or a Postgres backend for writers on many machines |
-| **Session backfill** | `mimir-ingest`: turn existing coding-agent session logs into experiences | ✅ Claude Code and Cursor; Codex planned for 0.3.2 |
+| **Session backfill** | `mimir-ingest`: turn existing coding-agent session logs into experiences | ✅ Claude Code and Cursor; Codex planned for 0.3.1 |
 | **Hybrid retrieval** | Keyword + vector recall, optional sqlite-vec ANN index | ✅ Done |
 | **Reliability** | Versioned schema with a migration runner; staleness via `superseded_by` and time decay | ✅ Done |
 | **Quality eval** | Labeled recall@k / MRR / recommendation-accuracy / decay / attempts-proxy gate in CI | ✅ Done |
