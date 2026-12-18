@@ -44,10 +44,10 @@ The pool-size change never comes back, because it has only ever failed. And 3 ou
 of 3 gives a confidence of 0.56, not 1.0: three tries is not much evidence, and
 the number rises as more tickets confirm the fix.
 
-**Use Claude Code or Cursor?** Your past sessions are already a track record:
+**Use Claude Code or Cursor?** Your past sessions can seed the memory:
 
 ```bash
-mimir-ingest run --dry-run   # show what Mimir would learn from your history; writes nothing
+mimir-ingest run --dry-run   # show what Mimir would store from your history; writes nothing
 ```
 
 <!-- coderabbit-ai-generated:v1 -->
@@ -71,7 +71,7 @@ Today's agents have memory, but they don't really *learn*.
 Most frameworks store one of two things:
 
 - **Conversation history** (LangGraph memory, buffer memory)
-- **Vector embeddings of documents** (RAG, AGENTS.md, CLAUDE.md)
+- **Documents** (RAG over vector embeddings, or hand-written files like AGENTS.md and CLAUDE.md)
 
 Both let an agent **remember information**. Neither lets it **remember experience**.
 
@@ -87,18 +87,18 @@ A month later, the agent has no meaningful understanding that this strategy work
 
 If you run agents on real work, you have seen these symptoms:
 
-- **The agent solves the same problem again and again.** It fixed a flaky deploy last week, and this week it burns the same tokens rediscovering the same fix.
+- **The agent solves the same problem again and again.** It fixed a flaky deploy last week, and this week it works out the same fix again from scratch.
 - **It repeats mistakes.** An approach that failed three times gets tried a fourth time, because nothing remembers that it failed.
 - **Its knowledge lives in a hand-written file.** AGENTS.md and system prompts capture what you *told* it, not what it *learned*, and someone has to keep them current by hand.
 - **You can't answer "how often does this actually work?"** There is no track record behind the agent's choices, so there is nothing to trust, tune, or audit.
 
-Mimir fixes this by giving the agent a track record. Every task it attempts becomes a data point: what was tried, and whether it worked. Then, on the next task:
+Mimir addresses this by giving the agent a track record. Every task it attempts becomes a data point: what was tried, and whether it worked. Then, on the next task:
 
 - `recall()` surfaces the most relevant past attempts, successes and failures both, so the agent starts from evidence instead of from zero.
 - `recommend()` returns the single best-supported action with an honest confidence, a conservative success rate you can threshold on. Reuse the strategy when confidence is high, explore when it is low, and never repeat an action that has only ever failed.
-- Stale knowledge fades. Supersede an experience explicitly, or set a half-life and let old evidence lose weight on its own as the world drifts.
+- Stale knowledge can fade. Supersede an experience explicitly, or set a half-life and let old evidence lose weight on its own as the world drifts.
 
-The result is an agent that wastes fewer attempts on the task families it sees often, with a memory you can inspect: every recommendation cites the experiences behind it. In the bundled eval's scripted environment (`python -m benchmarks.eval`), recurring tasks take 1.5 attempts to succeed with `recommend()` against 2.25 without memory. That is a proxy, not a token or dollar figure: real savings depend on how often your tasks recur and what an attempt costs.
+The aim is an agent that wastes fewer attempts on the task families it sees often, with a memory you can inspect: every recommendation cites the experiences behind it. In the bundled eval's scripted environment (`python -m benchmarks.eval`), recurring tasks take 1.5 attempts to succeed with `recommend()` against 2.25 without memory. That is a proxy on four made-up task families, not a token or dollar figure: whether real work saves anything depends on how often your tasks recur, what an attempt costs, and whether the agent consults the memory before acting.
 
 And it costs almost nothing to adopt: one `pip install`, a local SQLite file, no server, no LLM in the loop, and two calls (`record` after acting, `recall`/`recommend` before) wired into the agent loop you already have. If you already use Claude Code or Cursor, memory doesn't have to start empty: the bundled `mimir-ingest` command backfills it from the session history those tools have been keeping all along.
 
@@ -145,7 +145,7 @@ whether it worked.
 | Holds | Rules and conventions | Every attempt: task, action, outcome |
 | Kept current by | Hand edits | Each recorded outcome; replace stale entries with `supersede()`, or set `half_life_days` to let old evidence fade |
 | Failures | Only if someone writes them down | Recorded with the reason; an action that has never worked is never recommended |
-| Token cost | The whole file, every session, growing with each rule | Only what the task needs: one recommendation, or the 5 most relevant attempts |
+| Token cost | The whole file, every session, growing with each rule | What each call returns: one recommendation, or the 5 most relevant attempts by default |
 | Team state | One repo's notes, as of the last edit | One shared store (SQLite on one machine, Postgres across many): what has been tried, what worked, what is a dead end |
 | Trust | Whatever the file says | A confidence from real counts, citing the experiences behind it |
 
@@ -156,8 +156,8 @@ evidence decides ("the Redis fix works here; the pool-size bump doesn't").
 
 Mimir is built as a **modular monolith Python library**, not a microservice swarm or managed cloud product. The library is the product.
 
-- **No LLM and no web server required for v1.** Storage, retrieval, and ranking come first. Reflection via an LLM is added later, behind an interface.
-- **Pluggable seams.** Storage, embeddings, and the write path are interfaces, so scaling up (SQLite → Postgres → async reflection → Redis cache) is a swap, never a rewrite.
+- **No LLM and no web server required for v1.** Storage, retrieval, and ranking come first. Reflection sits behind an interface, so an LLM can be plugged in but is never required.
+- **Pluggable seams.** Storage and embeddings are interfaces, and every write goes through one method, so scaling up (SQLite → Postgres → async reflection → Redis cache) is meant to be a swap, not a rewrite.
 - **Derived knowledge is rebuildable.** Strategies and reflections are computed from raw experiences and can always be regenerated.
 - **Failures are first-class.** Learning from what *didn't* work is treated as importantly as what did.
 
@@ -195,6 +195,7 @@ Experience
 
 Strategy   (derived)  problem_pattern, recommended_action, confidence,
                       success_count, failure_count, source_experience_ids
+                      (planned for 0.4.0, not built yet)
 Reflection (derived)  id, summary, pattern, supporting_experience_ids, created_at
 ```
 
@@ -287,7 +288,7 @@ memory.record_failure(
     reason="WebSocket traffic wasn't handled; limiter only saw HTTP",
 )
 
-for exp in memory.recall("authentication is slow", k=5):
+for exp in memory.recall("login is slow", k=5):
     print(exp.action, exp.outcome, exp.score)
 
 print(memory.recommend("login times out under load"))
@@ -295,10 +296,11 @@ print(memory.recommend("login times out under load"))
 
 ## Give your coding agent a memory (MCP)
 
-Claude Code, Codex, and Cursor start every session knowing nothing about the last
-one. Mimir ships an [MCP](https://modelcontextprotocol.io) server, so any MCP
-client can record what it tried and consult that track record later, with no code
-changes on your side. Three steps.
+Claude Code, Codex, and Cursor keep no structured record of what they tried in
+earlier sessions and whether it worked. Mimir ships an
+[MCP](https://modelcontextprotocol.io) server, so any MCP client can record what
+it tried and consult that track record later, with no code changes on your side.
+Three steps.
 
 ### 1. Install
 
@@ -306,8 +308,8 @@ changes on your side. Three steps.
 pip install "mimir-learn[mcp]"
 ```
 
-This adds a `mimir-mcp` command that serves Mimir over stdio (alongside
-`mimir-ingest`, which every install includes). Your MCP client has
+The `mimir-mcp` command, which serves Mimir over stdio, needs this extra to run
+(`mimir-ingest` needs nothing extra). Your MCP client has
 to be able to find that command, so if you installed into a project virtualenv,
 either use its absolute path in the config below or install it globally instead:
 
@@ -346,8 +348,8 @@ one. **Claude Desktop** uses the same shape in
 }
 ```
 
-To share one memory across machines or keep separate stores per project, set the
-path explicitly:
+To keep separate stores per project, or to share one store across machines through
+Postgres (see below), set the path explicitly:
 
 ```json
 {
@@ -382,8 +384,8 @@ Cursor rules:
 | `recent_experiences` | The newest entries, for a quick look at what has been learned |
 | `memory_stats` | How many experiences are stored, and where |
 
-The read-only tools are annotated as such, so clients that ask permission per
-tool only prompt you for writes.
+The read-only tools are annotated as such, so clients that honor MCP tool
+annotations can prompt you only for writes.
 
 ### One memory, many tools
 
@@ -421,7 +423,9 @@ mimir-ingest report                      # counts per category, straight from th
 It writes to the same store as `mimir-mcp` (`~/.mimir/memory.db`, or
 `MIMIR_DB_PATH`; override with `mimir-ingest --db PATH run`), so a connected agent
 sees the backfilled work immediately. Re-running is safe: each episode's id comes
-from its transcript, so a re-ingested episode is updated in place, not duplicated.
+from its transcript, so an unchanged episode is updated in place, not duplicated.
+An episode that has grown since the last run (a session still in progress) gets a
+new id, so it is stored as a new row next to the earlier copy.
 
 | `--source` | Reads | Notes |
 |---|---|---|
@@ -439,10 +443,11 @@ times out, or replies with something unusable, that episode falls back to the
 heuristic, so one bad reply never stalls a run.
 
 **Outcomes are inferred, not observed.** Nothing ran a test, so success or failure
-is read from the user's own reaction at the end of the episode ("works now" vs
-"still broken"). Episodes with no clear reaction are stored as `partial`. Treat
-these rows as weaker evidence than a live `record()` call. Their context
-(`agent`, `session_id`, `category`, and `distiller`) lets you keep them apart:
+is guessed from keywords in the user's reaction at the end of the episode ("works
+now" vs "still broken"). Episodes with no clear reaction, often most of them, are
+stored as `partial`. Treat these rows as weaker evidence than a live `record()`
+call. Their context (`agent`, `session_id`, `category`, and `distiller`) lets you
+keep them apart:
 
 ```python
 memory.recall("flaky deploy", context={"agent": "claude-code"})  # only ingested work
@@ -495,8 +500,9 @@ Configure an embedder and recall becomes hybrid: keyword (SQLite FTS5) and vecto
 candidates are fused with reciprocal-rank fusion, so an experience can be found by
 meaning even when it shares no words with the query. Install the `vector` extra to
 back vector search with a [sqlite-vec](https://github.com/asg017/sqlite-vec) ANN
-index; without it, recall falls back to a Python cosine scan (numpy-accelerated
-when numpy is installed), so the behavior is identical and only the speed differs.
+index; without it, recall falls back to an exact Python cosine scan
+(numpy-accelerated when numpy is installed). Results are usually the same, but the
+index filters after fetching the nearest rows, so a selective filter can return fewer.
 
 Query embeddings are cached in a small per-instance LRU, so an agent retrying the
 same query doesn't pay to re-embed it. Tune it with `Mimir(query_cache_size=...)`,
@@ -557,7 +563,9 @@ mimir-ingest run           # backfills into it too
 
 - **Same answers as SQLite.** Keyword relevance is BM25 with SQLite FTS5's
   parameters, computed in SQL. The quality eval scores identically on both
-  backends, and the whole test suite runs against Postgres in CI.
+  backends, and the whole test suite runs against Postgres in CI. The exception
+  is words with non-ASCII letters (like "café"), which the two backends tokenize
+  differently.
 - **Concurrent writers.** Writes from many processes and machines land without
   serializing on one file. Re-recording the same experience from two writers
   at once leaves one row.
@@ -632,7 +640,7 @@ What works today, with no LLM anywhere in the read or write path:
 - **Hybrid recall**, keyword and vector fused, with an optional sqlite-vec index and a query-embedding cache.
 - **Staleness handling** through explicit superseding and optional time decay.
 - **An MCP server**, so Claude Code, Codex, and Cursor can share one memory without any code.
-- **A Postgres backend**, for many agents on many machines writing to one store at once, ranking identically to SQLite, with a pgvector index for vector recall.
+- **A Postgres backend**, for many agents on many machines writing to one store at once, ranking with SQLite's BM25 parameters, with a pgvector index for vector recall.
 - **Conversation distillation** behind a pluggable seam, for turning a finished transcript into an experience.
 - **Session backfill**, `mimir-ingest`, so memory starts from your existing Claude Code and Cursor history instead of empty.
 - **Reflection**, `reflect()`, synthesizing a pattern across a set of experiences behind the same kind of pluggable seam. Stored as a `Reflection`, and rebuildable rather than authoritative; feeding it back into `recall()` and `recommend()` is planned for 0.4.0.
