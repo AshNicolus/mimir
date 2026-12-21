@@ -297,6 +297,8 @@ earlier sessions and whether it worked. Mimir ships an
 it tried and consult that track record later, with no code changes on your side.
 Three steps.
 
+[![Mimir MCP server](https://mcprush.com/badge/ashnicolus-mimir-mcp/card.svg)](https://mcprush.com/to/ashnicolus-mimir-mcp?ref=badge)
+
 ### 1. Install
 
 ```bash
