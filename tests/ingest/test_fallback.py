@@ -2,6 +2,8 @@
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from mimir import Outcome
 from mimir.ingest.fallback import heuristic_bucket, infer_outcome
 from mimir.ingest.models import Episode, ToolCall, Turn
@@ -126,3 +128,76 @@ def test_infer_outcome_reads_negative_reaction():
 
 def test_infer_outcome_defaults_to_partial_when_ambiguous():
     assert infer_outcome(episode_of("fix the bug", "ok let's move on")) is Outcome.PARTIAL
+
+
+def test_a_failure_reaction_is_read_before_the_assistants_last_word():
+    ep = Episode(
+        "claude-code",
+        "s1",
+        [
+            turn("user", "fix the login bug", 0),
+            turn("assistant", "Fixed.", 1),
+            turn("user", "that\u2019s wrong", 2),
+            turn("assistant", "Looking again.", 3),
+            turn("assistant", "Here is what I see.", 4),
+        ],
+    )
+    assert infer_outcome(ep) is Outcome.FAILURE
+
+
+def test_the_opening_ask_is_not_a_reaction():
+    assert infer_outcome(episode_of("login is not working")) is Outcome.PARTIAL
+
+
+def test_harness_text_is_not_a_reaction():
+    note = "<system-reminder>it still fails, worse than before</system-reminder>"
+    assert infer_outcome(episode_of("fix the bug", note)) is Outcome.PARTIAL
+
+
+def ran(command: str, signal: str | None, minute: int) -> list[Turn]:
+    call = ToolCall(name="Bash", preview=command, id=f"c{minute}")
+    result = ToolCall(name="tool_result", preview="", id=f"c{minute}", signal=signal)
+    at = BASE + timedelta(minutes=minute)
+    return [Turn("assistant", "", at, [call]), Turn("user", "", at, [result])]
+
+
+@pytest.mark.parametrize(
+    ("command", "signal", "expected"),
+    [
+        ("pytest -q", "passed", Outcome.SUCCESS),
+        ("npm test", "failed", Outcome.FAILURE),
+        ("git push origin main", None, Outcome.SUCCESS),
+        ("git push origin main", "error", Outcome.PARTIAL),
+        ("cat old.log", "failed", Outcome.PARTIAL),
+    ],
+)
+def test_outcome_from_what_commands_did(command, signal, expected):
+    turns = [turn("user", "fix the login bug", 0), *ran(command, signal, 1)]
+    assert infer_outcome(Episode("claude-code", "s1", turns)) is expected
+
+
+def test_the_last_signal_wins():
+    turns = [
+        turn("user", "fix the login bug", 0),
+        *ran("pytest", "failed", 1),
+        *ran("pytest", "passed", 2),
+    ]
+    assert infer_outcome(Episode("claude-code", "s1", turns)) is Outcome.SUCCESS
+    turns.append(turn("user", "still broken", 3))
+    assert infer_outcome(Episode("claude-code", "s1", turns)) is Outcome.FAILURE
+
+
+def test_task_skips_harness_text_and_acknowledgements():
+    paste = '<pasted_content id="a1">\nlog\n</pasted_content id="a1">'
+    ep = episode_of("<system-reminder>x</system-reminder>", "yeah go ahead", f"{paste} fix the 502")
+    assert heuristic_bucket(ep).task == "fix the 502"
+
+
+def test_an_episode_that_only_carries_on_takes_the_earlier_ask():
+    ep = episode_of("yeah go ahead")
+    assert heuristic_bucket(ep, earlier_ask="add an export button").task == "add an export button"
+
+
+def test_asking_for_a_merge_is_not_a_success():
+    assert infer_outcome(episode_of("fix the bug", "merge it")) is Outcome.PARTIAL
+    assert infer_outcome(episode_of("fix the bug", "merged #88")) is Outcome.SUCCESS

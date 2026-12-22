@@ -14,6 +14,7 @@ size long before the compressor ever runs.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -23,6 +24,10 @@ from ..segment import segment
 
 DEFAULT_ROOT = Path.home() / ".claude" / "projects"
 PREVIEW_CHARS = 200
+# shortcut: reads "N passed / N failed" summaries (pytest, jest, cargo), add a
+# pattern when a runner that prints neither, like go test, matters.
+TEST_COUNT = re.compile(r"\b(\d+) (passed|failed)\b")
+GIT_ERROR = re.compile(r"^(?:error|fatal): |\[(?:remote )?rejected\]", re.MULTILINE)
 
 
 def find_sessions(root: Path = DEFAULT_ROOT) -> list[Path]:
@@ -83,13 +88,16 @@ def parse_entry(entry: dict) -> Turn | None:
             elif block_type == "tool_result":
                 content = block.get("content")
                 # Read from the full output, before the preview cuts a traceback's last line.
-                error = error_line(text_of(content)) if block.get("is_error") else None
+                output = text_of(content)
+                is_error = bool(block.get("is_error"))
+                error = error_line(output) if is_error else None
                 tool_calls.append(
                     ToolCall(
                         name="tool_result",
                         preview=preview_of(content),
                         id=block.get("tool_use_id"),
                         error=error,
+                        signal=signal_of(output, is_error),
                     )
                 )
 
@@ -97,8 +105,30 @@ def parse_entry(entry: dict) -> Turn | None:
     if not text and not tool_calls:
         return None
     return Turn(
-        role=role, text=text, timestamp=timestamp, tool_calls=tool_calls, cwd=entry.get("cwd")
+        role=role,
+        text=text,
+        timestamp=timestamp,
+        tool_calls=tool_calls,
+        cwd=entry.get("cwd"),
+        human=is_human(entry),
     )
+
+
+def is_human(entry: dict) -> bool:
+    if entry.get("isMeta") or entry.get("isCompactSummary"):
+        return False
+    origin = entry.get("origin")  # older logs have none
+    return not isinstance(origin, dict) or origin.get("kind") in (None, "human")
+
+
+def signal_of(output: str, is_error: bool) -> str | None:
+    """How a command went, read from its full output before the preview cuts it."""
+    summaries = [line for line in output.splitlines() if TEST_COUNT.search(line)]
+    if summaries:
+        counts = TEST_COUNT.findall(summaries[-1])
+        failed = any(word == "failed" and int(n) for n, word in counts)
+        return "failed" if failed else "passed"
+    return "error" if is_error or GIT_ERROR.search(output) else None
 
 
 def text_of(content: object) -> str:

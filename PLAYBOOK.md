@@ -915,10 +915,11 @@ memory.recall("flaky deploy", context={"category": "fix"})
 Each row's context records the source tool under `agent` (`claude-code` or
 `cursor`). It also records `session_id`, `category`, and the run's classifier
 as `distiller` (`heuristic`, or `ollama` for a `--model` run). Treat the outcome
-as weaker evidence than a live `record` call. Nothing ran a test, so it is
-guessed from keywords in the user's reaction at the end of the episode ("works
-now" vs "still broken"), and an episode with no clear reaction, often most of
-them, is stored as `partial`.
+as weaker evidence than a live `record` call. It is read from the last signal in
+the episode: a test run's result, a `git push` or `gh pr merge` that went
+through (both from Claude Code logs only), or the user's reaction ("works now"
+vs "still broken"). An episode with no signal, often most of them, is stored as
+`partial`.
 
 ## Reflecting across experiences
 
