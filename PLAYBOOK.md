@@ -71,7 +71,7 @@ The package is named `mimir-learn` on PyPI, but you import it as `mimir`:
 from mimir import Mimir
 ```
 
-Keyword recall and recommendations work with no extra dependencies. Three
+Keyword recall and recommendations work with no extra dependencies. Four
 optional extras add more, and you can skip them until you need them:
 
 ```bash
@@ -346,8 +346,7 @@ bound rather than the random draw, and leaving `explore` off keeps `recommend`
 fully deterministic. Pass `rng=random.Random(seed)` to make draws reproducible
 in tests.
 
-A simple policy that works well: explore while evidence is thin, exploit once
-it is strong.
+A simple policy: explore while evidence is thin, exploit once it is strong.
 
 ```python
 rec = memory.recommend(task)
@@ -480,7 +479,7 @@ print(memory.recall("kitten care tips"))
 You can wrap an API embedder the same way. Only the `embed` method matters:
 
 ```python
-from anthropic import Anthropic          # example provider
+from your_provider import SomeEmbeddingClient  # any embedding API
 from mimir.embeddings import Embedder
 
 class APIEmbedder(Embedder):
@@ -495,15 +494,25 @@ class APIEmbedder(Embedder):
 
 With the `vector` extra installed, vector search runs on a
 [sqlite-vec](https://github.com/asg017/sqlite-vec) index for speed. Without it,
-Mimir falls back to a plain Python cosine scan, which is faster when numpy is
-present. The results are identical either way, so you can develop without the
-extra and add it later when the store grows.
+Mimir falls back to an exact Python cosine scan, which is faster when numpy is
+present. Results are usually the same either way, so you can develop without the
+extra and add it later when the store grows. The index filters after fetching the
+nearest rows, so a selective `outcome` or `context` filter can return fewer
+matches than the scan.
 
 The index is fixed to the dimension of the first embedding it sees. Swap in an
 embedder with a different dimension and new rows cannot join it, so Mimir raises
 a `VectorIndexWarning`: recall still returns the right answers through the cosine
 scan, but it is no longer using the index. Rebuild the store to re-index under
 the new embedder.
+
+On the Postgres backend the index is [pgvector](https://github.com/pgvector/pgvector)'s
+HNSW, used automatically when the server has the extension, with the same
+first-dimension rule and warning. It is approximate: a search can occasionally
+miss a slightly closer match, and a filtered search that comes back short is
+re-run as an exact scan. A store that already holds more than 10,000 embedded
+rows isn't indexed at startup, since the build would block writers; the warning
+gives the `CREATE INDEX CONCURRENTLY` statement to run once.
 
 ### The query embedding cache
 
@@ -519,8 +528,9 @@ memory = Mimir(embedder=LocalEmbedder(), query_cache_size=512)  # default 256, 0
 ## Grouping equivalent actions
 
 `recommend` groups experiences by action so a strategy accumulates evidence. By
-default it groups by normalized text, so "Added Redis cache" and "add redis
-cache" merge into one strategy, but "use redis caching" stays separate.
+default it groups by normalized text (lowercased, whitespace collapsed), so
+"Added Redis cache" and "added redis cache" merge into one strategy, but "add
+redis cache" and "use redis caching" stay separate.
 
 To pool actions that mean the same thing but read differently, plug in a
 clusterer:
@@ -542,13 +552,14 @@ interface.
   restarts. `Mimir(":memory:")` is ephemeral, which is ideal for tests. Missing
   parent directories are created for you.
 - Concurrency. A file-backed store runs in SQLite WAL mode. Each reader thread
-  gets its own connection so reads scale across threads, while writes are
-  serialized. Reading and writing from several threads is safe.
+  gets its own connection so reads don't block each other, while writes are
+  serialized (how far throughput grows with threads depends on the SQLite build). Reading and writing from several threads is safe.
 - Many machines. Pass a `postgresql://` URL instead of a file path, after
   `pip install "mimir-learn[postgres]"`. Writers on many processes and machines
-  can then share one store without serializing on a file, and ranking matches
-  SQLite exactly. `PostgresStorage(url, schema="team_a")` keeps separate stores
-  in one database. See the README's Postgres section for the details.
+  can then share one store without serializing on a file, and keyword ranking
+  uses SQLite's BM25 parameters. `PostgresStorage(url, schema="team_a")` keeps
+  separate stores in one database. See the README's Postgres section for the
+  details.
 - Schema. The database is versioned with a forward-only migration runner, so
   opening a file written by an older version upgrades it in place.
 - Lifecycle. Call `close()` when done, or use a `with` block. `count()` returns
@@ -652,8 +663,8 @@ def solve_and_learn(task: str):
 ```
 
 The pattern is: `recommend` and `recall` shape the prompt, and `record` closes
-the loop after the model's choice plays out. Over time the agent stops rediscovering
-the same fixes and stops repeating the same mistakes, without any fine-tuning.
+the loop after the model's choice plays out. Over time the agent can reuse fixes
+that worked and avoid mistakes it has recorded, without any fine-tuning.
 
 ### With LangChain or LangGraph
 
@@ -856,8 +867,8 @@ distiller = CallableDistiller(distill, name="claude-sonnet-5")
 ```
 
 Two constraints in that prompt earn their place. The action must be a
-generalizable summary rather than quoted transcript text, which keeps secrets
-out of the store and lets equivalent actions cluster. And the task should be
+generalizable summary rather than quoted transcript text, which makes secrets
+less likely to reach the store and lets equivalent actions cluster. And the task should be
 phrased generally, so future recall matches the whole family of similar tasks,
 not just this exact instance.
 
@@ -867,7 +878,8 @@ of how the conversation went.
 
 ### Backfilling from coding agent session logs
 
-Claude Code and Cursor already keep a raw history of every session. The
+Claude Code keeps a raw history of recent sessions (30 days by default; its
+`cleanupPeriodDays` setting changes that), and Cursor keeps its chat history. The
 `mimir-ingest` command, installed with `mimir-learn` and needing no extra, reads
 that history and writes it into a Mimir store through `record_conversation`.
 That way an agent can recall work it never explicitly recorded:
@@ -877,15 +889,20 @@ mimir-ingest run --dry-run               # print what would be stored; writes no
 mimir-ingest run                         # heuristic classification, no model needed
 mimir-ingest run --model qwen2.5:1.5b    # or classify with a local Ollama model
 mimir-ingest run --source cursor         # Cursor instead of Claude Code
-mimir-ingest report                      # counts per category from the store
+mimir-ingest report                      # counts per category and failed calls
 ```
 
 It splits each session into episodes at 30-minute gaps. It then classifies
 each episode as `feature`, `fix`, `refactor`, or `other`, and stores one
-experience per episode. It writes to the same default path as the MCP server
+experience per episode. From Claude Code history it also stores each distinct
+failed tool call (the same command and error twice in one episode is one row)
+as its own `failure` row, with `failure_reason`, `project` (the
+repo's git remote), and `kind: "tool_failure"` in its context, and masks
+common credential shapes before writing. It writes to the same default path as the MCP server
 (`~/.mimir/memory.db`, or `MIMIR_DB_PATH`). An MCP-connected agent sees the
 backfilled episodes immediately. Re-running is safe: the transcript-derived id
-updates an episode in place.
+updates an unchanged episode in place. An episode that has grown since the last
+run gets a new id and is stored next to the earlier copy.
 
 Ingested rows are ordinary experiences with provenance in their context. Use
 the context to keep them apart from rows you recorded live:
@@ -896,11 +913,13 @@ memory.recall("flaky deploy", context={"category": "fix"})
 ```
 
 Each row's context records the source tool under `agent` (`claude-code` or
-`cursor`). It also records `session_id`, `category`, and the classifier as
-`distiller` (`heuristic` or `ollama`). Treat the outcome as weaker evidence
-than a live `record` call. Nothing ran a test, so it is inferred from the
-user's own reaction at the end of the episode ("works now" vs "still broken"),
-and an episode with no clear reaction is stored as `partial`.
+`cursor`). It also records `session_id`, `category`, and the run's classifier
+as `distiller` (`heuristic`, or `ollama` for a `--model` run). Treat the outcome
+as weaker evidence than a live `record` call. It is read from the last signal in
+the episode: a test run's result, a `git push` or `gh pr merge` that went
+through (both from Claude Code logs only), or the user's reaction ("works now"
+vs "still broken"). An episode with no signal, often most of them, is stored as
+`partial`.
 
 ## Reflecting across experiences
 
@@ -984,9 +1003,9 @@ returning `None`.
 - Write tasks the way you will query them. Mimir matches task and action text, so
   consistent, descriptive phrasing ("api latency high under load") recalls better
   than terse labels ("bug123").
-- Record failures generously, with reasons. Failure memory is what stops an agent
-  repeating mistakes, and the reason is what the next run reads.
-- Use confidence as a gate. A simple policy works well: reuse the recommendation
+- Record failures generously, with reasons. Failure memory is what lets an agent
+  avoid repeating mistakes, and the reason is what the next run reads.
+- Use confidence as a gate. A simple policy: reuse the recommendation
   when confidence is high, explore when it is low. Pick the threshold to match how
   costly a wrong action is.
 - Keep weighting on unless you have a reason not to. It surfaces the most relevant
@@ -1048,7 +1067,16 @@ Pydantic installed. Add `embeddings` for meaning-based recall and `vector` for a
 faster vector index.
 
 **Is it safe from multiple threads?** Yes. A file-backed store uses WAL mode:
-reads scale across threads and writes are serialized.
+reads don't block each other and writes are serialized.
+
+**Recall gets slower when I add threads, on macOS.** Some SQLite builds slow
+down when several threads of one process run ranked full-text search at once.
+Homebrew's SQLite 3.53.4 does: about 700 recalls per second on 1 thread, but
+300 on 4. On the same Mac, Apple's SQLite 3.54.0 went from 580 to 1,500, and
+Linux scales too. Check which SQLite your Python uses with
+`python -c "import sqlite3; print(sqlite3.sqlite_version)"`. To add read
+throughput there, use separate processes, which don't share the slowdown, or
+a Python built against a different SQLite.
 
 **Where is my data?** In the SQLite file at `db_path`. Delete the file to reset.
 

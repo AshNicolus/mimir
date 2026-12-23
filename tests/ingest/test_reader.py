@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from mimir.ingest.readers.claude_code import parse_entry, parse_timestamp, read_session
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sample_session.jsonl"
@@ -54,3 +56,75 @@ def test_parse_timestamp_handles_zulu_suffix():
 def test_parse_timestamp_rejects_garbage():
     assert parse_timestamp("not a date") is None
     assert parse_timestamp(None) is None
+
+
+def entry(role, content, **extra):
+    message = {"role": role, "content": content}
+    return {"timestamp": "2026-01-01T10:00:00Z", "message": message, **extra}
+
+
+def test_bash_call_previews_the_command_and_keeps_its_id():
+    block = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "make test"}}
+    [call] = parse_entry(entry("assistant", [block])).tool_calls
+    assert (call.preview, call.id) == ("make test", "t1")
+
+
+def test_failed_tool_result_carries_its_error_line_and_the_cwd():
+    output = 'Traceback (most recent call last):\n  File "x.py"\n' + "x" * 300 + "\nKeyError: 'gpu'"
+    block = {"type": "tool_result", "tool_use_id": "t1", "is_error": True, "content": output}
+    turn = parse_entry(entry("user", [block], cwd="/work/app"))
+    [result] = turn.tool_calls
+    # read from the full output: the 200-character preview has already cut this line off
+    assert result.error == "KeyError: 'gpu'"
+    assert result.id == "t1" and turn.cwd == "/work/app"
+
+
+def test_successful_tool_result_has_no_error():
+    block = {"type": "tool_result", "tool_use_id": "t1", "content": "error handling looks fine"}
+    assert parse_entry(entry("user", [block])).tool_calls[0].error is None
+
+
+def user_entry(**extra) -> dict:
+    message = {"role": "user", "content": extra.pop("content", "hello")}
+    return {"message": message, "timestamp": "2026-01-01T00:00:00Z", **extra}
+
+
+@pytest.mark.parametrize(
+    ("extra", "human"),
+    [
+        ({}, True),
+        ({"origin": {"kind": "human"}}, True),
+        ({"origin": {"kind": "task-notification"}}, False),
+        ({"isMeta": True}, False),
+        ({"isCompactSummary": True}, False),
+    ],
+)
+def test_marks_who_wrote_a_user_turn(extra, human):
+    assert parse_entry(user_entry(**extra)).human is human
+
+
+@pytest.mark.parametrize(
+    ("output", "is_error", "signal"),
+    [
+        ("x" * 500 + "\n257 passed, 12 skipped in 1.9s", False, "passed"),
+        ("2 failed, 5 passed in 3s", True, "failed"),
+        ("test result: ok. 5 passed; 0 failed; 0 ignored", False, "passed"),
+        (" ! [rejected] main -> main (fetch first)", False, "error"),
+        ("boom", True, "error"),
+        ("1 passed, 1 error in 2s", False, "failed"),
+        ("5 passed, 0 errors", False, "passed"),
+        ("5 passed in 1s\nlint broke", True, "error"),
+        ("all good", False, None),
+    ],
+)
+def test_signal_is_read_from_the_full_output(output, is_error, signal):
+    block = {"type": "tool_result", "tool_use_id": "t", "content": output, "is_error": is_error}
+    assert parse_entry(user_entry(content=[block])).tool_calls[0].signal == signal
+
+
+def test_a_malformed_text_block_is_skipped():
+    texts = [{"type": "text", "text": None}, {"type": "text", "text": "1 failed"}]
+    result = {"type": "tool_result", "tool_use_id": "t", "content": texts}
+    parsed = parse_entry(user_entry(content=[result, *texts]))
+    assert parsed.tool_calls[0].signal == "failed"
+    assert parsed.text == "1 failed"

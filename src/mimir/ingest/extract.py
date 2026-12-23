@@ -15,6 +15,7 @@ import urllib.request
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 
+from .clean import clean
 from .compress import compress
 from .models import Bucketed, DEFAULT_CATEGORIES, Episode
 
@@ -60,7 +61,7 @@ class OllamaExtractor(Extractor):
         self.budget_tokens = budget_tokens
 
     def extract(self, episode: Episode) -> Bucketed | None:
-        compact = compress(episode, budget_tokens=self.budget_tokens)
+        compact = compress(clean(episode), budget_tokens=self.budget_tokens)
         prompt = build_prompt(compact, self.categories)
         try:
             raw = self.call_ollama(prompt)

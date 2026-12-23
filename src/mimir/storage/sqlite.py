@@ -346,9 +346,7 @@ class SQLiteStorage(Storage):
             self.clusters = None  # a re-record moved clusters; rebuild lazily
         elif self.clusters is not None:
             current = self.clusters.get(action_norm)
-            self.clusters[action_norm] = (
-                exp.action if current is None else min(current, exp.action)
-            )
+            self.clusters[action_norm] = exp.action if current is None else min(current, exp.action)
 
     def search(
         self,
@@ -569,7 +567,7 @@ class SQLiteStorage(Storage):
             weight = "s / (1.0 + s)"
             params: list[object] = [match]
             if decay:
-                weight += " * pow(2.0, -(julianday('now') - julianday(created_at)) / ?)"
+                weight += " * pow(2.0, -max(julianday('now') - julianday(created_at), 0.0) / ?)"
                 params = [half_life_days, match]
             with self.reading() as conn:
                 rows = conn.execute(

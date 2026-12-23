@@ -14,14 +14,21 @@ size long before the compressor ever runs.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 
+from ..failures import error_line
 from ..models import Episode, ToolCall, Turn
 from ..segment import segment
 
 DEFAULT_ROOT = Path.home() / ".claude" / "projects"
 PREVIEW_CHARS = 200
+# shortcut: reads "N passed / N failed" summaries (pytest, jest, cargo), add a
+# pattern when a runner that prints neither, like go test, matters.
+TEST_COUNT = re.compile(r"\b\d+ (?:passed|failed)\b")
+TEST_FAILED = re.compile(r"\b[1-9]\d* (?:failed|errors?)\b")
+GIT_ERROR = re.compile(r"^(?:error|fatal): |\[(?:remote )?rejected\]", re.MULTILINE)
 
 
 def find_sessions(root: Path = DEFAULT_ROOT) -> list[Path]:
@@ -71,18 +78,66 @@ def parse_entry(entry: dict) -> Turn | None:
                 continue
             block_type = block.get("type")
             if block_type == "text":
-                text_parts.append(block.get("text", ""))
+                text_parts.append(text_of([block]))
             elif block_type == "tool_use":
                 name = block.get("name", "unknown")
-                tool_calls.append(ToolCall(name=name, preview=preview_of(block.get("input"))))
+                tool_input = block.get("input")
+                if name == "Bash" and isinstance(tool_input, dict) and "command" in tool_input:
+                    tool_input = tool_input["command"]  # the command itself, not its JSON wrapper
+                call = ToolCall(name=name, preview=preview_of(tool_input), id=block.get("id"))
+                tool_calls.append(call)
             elif block_type == "tool_result":
-                preview = preview_of(block.get("content"))
-                tool_calls.append(ToolCall(name="tool_result", preview=preview))
+                content = block.get("content")
+                # Read from the full output, before the preview cuts a traceback's last line.
+                output = text_of(content)
+                is_error = bool(block.get("is_error"))
+                error = error_line(output) if is_error else None
+                tool_calls.append(
+                    ToolCall(
+                        name="tool_result",
+                        preview=preview_of(content),
+                        id=block.get("tool_use_id"),
+                        error=error,
+                        signal=signal_of(output, is_error),
+                    )
+                )
 
     text = "\n".join(p for p in text_parts if p)
     if not text and not tool_calls:
         return None
-    return Turn(role=role, text=text, timestamp=timestamp, tool_calls=tool_calls)
+    return Turn(
+        role=role,
+        text=text,
+        timestamp=timestamp,
+        tool_calls=tool_calls,
+        cwd=entry.get("cwd"),
+        human=is_human(entry),
+    )
+
+
+def is_human(entry: dict) -> bool:
+    if entry.get("isMeta") or entry.get("isCompactSummary"):
+        return False
+    origin = entry.get("origin")  # older logs have none
+    return not isinstance(origin, dict) or origin.get("kind") in (None, "human")
+
+
+def signal_of(output: str, is_error: bool) -> str | None:
+    """How a command went, read from its full output before the preview cuts it."""
+    summaries = [line for line in output.splitlines() if TEST_COUNT.search(line)]
+    if summaries:
+        if TEST_FAILED.search(summaries[-1]):
+            return "failed"
+        if not is_error:
+            return "passed"
+    return "error" if is_error or GIT_ERROR.search(output) else None
+
+
+def text_of(content: object) -> str:
+    if isinstance(content, list):
+        texts = (b.get("text") for b in content if isinstance(b, dict))
+        return "\n".join(t for t in texts if isinstance(t, str))
+    return content if isinstance(content, str) else ""
 
 
 def preview_of(value: object) -> str:

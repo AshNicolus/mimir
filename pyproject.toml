@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mimir-learn"
-version = "0.2.0"
+version = "0.3.0"
 description = "Experience-driven memory for autonomous agents: learn from past successes and failures."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -50,7 +50,8 @@ mimir-mcp = "mimir.mcp_server:main"
 mimir-ingest = "mimir.ingest.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/AshNicolus/mimir"
+Homepage = "https://ashnicolus.github.io/mimir/"
+Documentation = "https://ashnicolus.github.io/mimir/"
 Repository = "https://github.com/AshNicolus/mimir"
 
 [tool.hatch.build.targets.wheel]
@@ -64,6 +65,11 @@ markers = ["sqlite_only: inspects SQLite internals; skipped when MIMIR_TEST_POST
 [tool.ruff]
 line-length = 100
 target-version = "py310"
+
+[tool.ruff.format]
+# Python files only: the Markdown and notebook examples are laid out by hand
+# (aligned comments, compact calls) for reading, not for the formatter.
+exclude = ["*.md", "*.ipynb"]
 
 # Selected explicitly rather than inherited: ruff's defaults change between
 # releases, and a linter upgrade should not turn a green build red on its own.

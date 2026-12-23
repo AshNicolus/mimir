@@ -1,0 +1,214 @@
+"""Failed tool calls, stored as failure experiences.
+
+An episode's summary says what the agent ended up doing, never which command
+broke on the way. Each failed call is stored as its own failure row, tagged
+with the project (the repo's git remote, so every clone agrees), so a later
+session can find it before repeating it.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass
+from datetime import datetime
+from functools import lru_cache
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from ..models import Experience, Outcome
+from .models import Episode
+
+if TYPE_CHECKING:  # the readers import error_line; keep them off the storage stack
+    from ..core import Mimir
+
+# File tools fail on in-session state ("file has not been read yet", "string to
+# replace not found"): a rule of the harness, not a lesson about the project.
+SKIP_TOOLS = frozenset({"Edit", "MultiEdit", "Write", "Read", "NotebookEdit"})
+
+EXIT_LINE = re.compile(r"\s*Exit code \d+\s*$")
+ERROR_WORDS = re.compile(
+    r"error|fail|denied|not found|no such|refused|permission|traceback|invalid|cannot|"
+    r"can't|unable|fatal|timed out|timeout|unknown|missing|exception|not recognized|"
+    r"verification|forbidden|unauthori|conflict|rejected|doesn't want|not allowed|blocked"
+)
+# Shaped like an error report, so file contents that merely mention "error" don't count.
+ERROR_SHAPE = re.compile(
+    r"<tool_use_error>|denied|doesn't want to proceed|^traceback|^(e\s+)?\w*(error|exception)\b"
+    r"|^[\w.()/-]+(:\w+)*(:<?\d*>?)?: |^fatal|failed\.?$|failed because|\"message\":"
+    r"|^found \d+ error|command not found"
+)
+ERROR_CHARS = 200
+
+# Commands are stored and, on a shared store, seen by teammates: mask the
+# common shapes of a credential before writing. Best effort, not a guarantee.
+SECRETS = [
+    (re.compile(r"(?i)\b(bearer|basic|token)\s+[\w.~+/=-]{8,}"), r"\1 ***"),
+    (
+        re.compile(
+            r"(?i)([\w-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[\w-]*"
+            r"\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|\S+)"
+        ),
+        r"\1***",
+    ),
+    (re.compile(r"(://[^/\s:@]+:)[^/\s@]+@"), r"\1***@"),
+    (
+        re.compile(
+            r"\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|xox[abpr]-[\w-]{10,}"
+            r"|AKIA[0-9A-Z]{16}|AIza[\w-]{35})"
+        ),
+        "***",
+    ),
+]
+
+
+def scrub(text: str) -> str:
+    for pattern, mask in SECRETS:
+        text = pattern.sub(mask, text)
+    return text
+
+
+def normalize_remote(url: str) -> str | None:
+    """``host/path`` for a git remote, the same for every way of cloning it.
+
+    ``git@github.com:Org/repo.git`` and ``https://user:token@github.com/Org/repo``
+    both give ``github.com/Org/repo``; credentials never survive. A local path
+    remote has no shared name and gives None.
+    """
+    url = url.strip()
+    if "://" in url:
+        m = re.match(r"^[\w.+-]+://(?:[^@/]*@)?([^/:@]+)(?::\d+)?/(.+)$", url)
+    else:
+        m = re.match(r"^(?:[^@/:]+@)?([^/:@]{2,}):(?!\\)(.+)$", url)  # scp-like; not C:\
+    if not m:
+        return None
+    path = re.sub(r"\.git$", "", m[2].strip("/"))
+    return f"{m[1].lower()}/{path}" if path else None
+
+
+@lru_cache(maxsize=256)
+def project_of(cwd: str | None) -> str | None:
+    """The repo's git remote when cwd is inside a clone, else cwd itself.
+
+    A folder path differs on every teammate's laptop; the remote is the same on
+    all of them, and on every subfolder of the repo. Reads .git/config directly,
+    so no git binary is needed and nothing in the repo is executed.
+    """
+    if not cwd:
+        return None
+    try:
+        config = git_config(Path(cwd))
+        text = config.read_text(encoding="utf-8", errors="replace") if config else ""
+    except OSError:
+        text = ""
+    remotes = dict(
+        re.findall(r'^\s*\[remote\s+"([^"]+)"\]\s*\n(?:[^\[]*?)^\s*url\s*=\s*(\S+)', text, re.M)
+    )
+    url = remotes.get("origin") or next(iter(remotes.values()), None)
+    return (normalize_remote(url) if url else None) or cwd
+
+
+def git_config(start: Path) -> Path | None:
+    for folder in (start, *start.parents):
+        dot_git = folder / ".git"
+        if dot_git.is_dir():
+            return dot_git / "config"
+        if dot_git.is_file():  # a worktree or submodule names its real git dir
+            m = re.match(r"gitdir:\s*(.+)", dot_git.read_text(encoding="utf-8").strip())
+            if not m:
+                return None
+            gitdir = (folder / m[1]).resolve()
+            common = gitdir / "commondir"
+            if common.is_file():
+                gitdir = (gitdir / common.read_text(encoding="utf-8").strip()).resolve()
+            return gitdir / "config"
+    return None
+
+
+def error_line(output: str) -> str | None:
+    """The line of a failed call's output that says what went wrong.
+
+    None when nothing in the output reads as an error: a grep that matched
+    nothing also exits non-zero, and that is not a failure worth remembering.
+    """
+    lines = [
+        line.strip()
+        for line in output.strip().splitlines()
+        if line.strip() and not EXIT_LINE.match(line)
+    ]
+    hits = [line for line in lines if ERROR_WORDS.search(line.lower())]
+    hits = [line for line in hits if ERROR_SHAPE.search(line.lower())]
+    if not hits:
+        return None
+    line = hits[0]
+    if line.lower().startswith("traceback"):
+        line = lines[-1]  # the exception itself
+    return line[:ERROR_CHARS]
+
+
+@dataclass
+class Failure:
+    tool: str
+    command: str  # preview of what was run
+    error: str
+    project: str | None  # git remote (host/path), or the folder outside a clone
+    call_id: str
+    timestamp: datetime
+
+    @property
+    def action(self) -> str:
+        return f"{self.tool}: {self.command}"
+
+
+def failed_calls(episode: Episode) -> list[Failure]:
+    """Every tool call in the episode whose result reported a real failure."""
+    calls = {
+        c.id: c for t in episode.turns for c in t.tool_calls if c.id and c.name != "tool_result"
+    }
+    failures = []
+    for turn in episode.turns:
+        for result in turn.tool_calls:
+            call = calls.get(result.id) if result.name == "tool_result" else None
+            if call is None or not result.error or call.name in SKIP_TOOLS:
+                continue
+            failures.append(
+                Failure(
+                    call.name,
+                    scrub(call.preview),
+                    scrub(result.error),
+                    project_of(turn.cwd),
+                    result.id,
+                    turn.timestamp,
+                )
+            )
+    return failures
+
+
+def failure_id(session_id: str, call_id: str) -> str:
+    """Stable per call, so re-ingesting a session replaces its failure rows."""
+    return hashlib.sha256(f"{session_id}:{call_id}".encode()).hexdigest()[:32]
+
+
+def store_failures(memory: Mimir, episode: Episode, task: str) -> int:
+    """Store each distinct failed call of the episode; returns how many."""
+    seen: set[tuple[str, str]] = set()
+    for f in failed_calls(episode):
+        if (f.action, f.error) in seen:
+            continue  # the same call failing the same way twice in one episode is one lesson
+        seen.add((f.action, f.error))
+        context = {"agent": episode.source, "session_id": episode.session_id}
+        context.update(failure_reason=f.error, kind="tool_failure")
+        if f.project:
+            context["project"] = f.project
+        memory.write(
+            Experience(
+                id=failure_id(episode.session_id, f.call_id),
+                task=scrub(task),
+                action=f.action,
+                outcome=Outcome.FAILURE,
+                score=0.0,
+                context=context,
+                created_at=f.timestamp,
+            )
+        )
+    return len(seen)

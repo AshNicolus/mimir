@@ -213,9 +213,7 @@ def test_recommend_can_include_superseded(memory):
 
 
 def record_aged(memory, task, action, days_ago):
-    exp = Experience(
-        task=task, action=action, created_at=utcnow() - timedelta(days=days_ago)
-    )
+    exp = Experience(task=task, action=action, created_at=utcnow() - timedelta(days=days_ago))
     memory.write(exp)
 
 
@@ -258,6 +256,15 @@ def test_decay_works_without_fts(memory):
     seed_stale_vs_recent(memory)
     memory.half_life_days = 30
     assert memory.recommend("api latency").recommended_action == "new approach"
+
+
+def test_a_future_date_weighs_no_more_than_now(memory):
+    # Clock skew in an imported log must not inflate a row's weight in SQL.
+    record_aged(memory, "api latency", "skewed fix", days_ago=-30)
+    sql = memory.storage.aggregate_actions("api latency", half_life_days=30)
+    memory.storage.math_enabled = False  # the Python path clamps age at zero
+    py = memory.storage.aggregate_actions("api latency", half_life_days=30)
+    assert sql[0].weighted_total == pytest.approx(py[0].weighted_total)
 
 
 def seed_proven_vs_newcomer(memory):

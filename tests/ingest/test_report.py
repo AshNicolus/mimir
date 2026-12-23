@@ -49,3 +49,13 @@ def test_uncategorized_experiences_get_their_own_bucket(memory):
     memory.record("a manually recorded task", "an action", outcome="success")
     report = build_report(memory)
     assert "[uncategorized]" in report
+
+
+def test_failed_calls_are_counted_apart_from_categories(memory):
+    memory.record("add login", "built it", outcome="success", context={"category": "feature"})
+    memory.record_failure(
+        "deploy", "Bash: ssh x", reason="denied", context={"kind": "tool_failure"}
+    )
+    report = build_report(memory)
+    assert "[uncategorized]" not in report
+    assert "[failed calls] 1 recorded, most common: 'Bash: ssh x' (1x)" in report

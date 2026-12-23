@@ -7,6 +7,7 @@ import json
 import random
 import threading
 from collections import OrderedDict
+from datetime import datetime
 
 from .clustering import ActionClusterer
 from .distill import Distiller, transcript_id
@@ -105,6 +106,7 @@ class Mimir:
         outcome: str | Outcome | None = None,
         score: float | None = None,
         context: dict | None = None,
+        created_at: datetime | None = None,
     ) -> Experience | None:
         """Distill a finished conversation into one experience.
 
@@ -122,9 +124,7 @@ class Mimir:
                 score = default_score(final)  # the draft's score graded a different verdict
         else:
             if draft.outcome is None:
-                raise ValueError(
-                    "no outcome: pass ground truth or use a distiller that infers it"
-                )
+                raise ValueError("no outcome: pass ground truth or use a distiller that infers it")
             final = draft.outcome
             if score is None:
                 score = draft.score if draft.score is not None else default_score(final)
@@ -137,6 +137,7 @@ class Mimir:
             outcome=final,
             score=score,
             context=ctx,
+            **({"created_at": created_at} if created_at else {}),  # when it happened, if known
         )
         return self.write(exp)
 
@@ -178,12 +179,18 @@ class Mimir:
         outcome_val = outcome.value if isinstance(outcome, Outcome) else outcome
         width = k * 4  # over-fetch candidates before fusing and trimming to k
         keyword = self.storage.search(
-            query, k=width, outcome=outcome_val, context=context,
+            query,
+            k=width,
+            outcome=outcome_val,
+            context=context,
             include_superseded=include_superseded,
         )
         if self.embedder.enabled:
             vector = self.storage.vector_search(
-                self.embed_query(query), k=width, outcome=outcome_val, context=context,
+                self.embed_query(query),
+                k=width,
+                outcome=outcome_val,
+                context=context,
                 include_superseded=include_superseded,
             )
             candidates = reciprocal_rank_fusion(keyword, vector)
@@ -227,7 +234,7 @@ class Mimir:
         return self.storage.delete(experience_id)
 
     def recent(self, n: int = 10) -> list[Experience]:
-        """Return the n most recently recorded experiences, newest first.
+        """Return the n newest experiences by created_at (when each happened).
 
         Unlike recall() and recommend(), this includes superseded rows: it
         answers "what did I just record", not "what is still actionable".
