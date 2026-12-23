@@ -434,15 +434,19 @@ new id, so it is stored as a new row next to the earlier copy.
 classified as `feature`, `fix`, `refactor`, or `other`, then stored through
 `record_conversation()`, so it gets the same dedupe and provenance as any other
 distilled transcript. Without `--model`, a keyword heuristic classifies. The task
-is the user's opening message, and the action is what the assistant said it did.
+is the first message in which the user names some work: text the tool injected
+(reminders, notifications), pasted blocks, and replies like "yeah go ahead" are
+passed over, and an episode that only carries on takes the previous one's task.
+The action is what the assistant said it did, cut to 200 characters.
 With `--model`, a local Ollama model writes a short task and action. If it errors,
 times out, or replies with something unusable, that episode falls back to the
 heuristic, so one bad reply never stalls a run.
 
-**Outcomes are inferred, not observed.** Nothing ran a test, so success or failure
-is guessed from keywords in the user's reaction at the end of the episode ("works
-now" vs "still broken"). Episodes with no clear reaction, often most of them, are
-stored as `partial`. Treat these rows as weaker evidence than a live `record()`
+**Outcomes are inferred, not observed.** Mimir reads the log and never reruns
+anything. The last signal in the episode decides: a test run that passed or failed,
+a `git push` or `gh pr merge` that went through, or the user's reaction ("works
+now" vs "still broken"). Test and push results come from Claude Code logs only.
+Episodes with no signal, often most of them, are stored as `partial`. Treat these rows as weaker evidence than a live `record()`
 call. Their context (`agent`, `session_id`, `category`, and `distiller`) lets you
 keep them apart:
 

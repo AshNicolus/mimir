@@ -12,6 +12,7 @@ import sys
 
 from ..core import Mimir
 from ..mcp_server import default_db_path  # one store path for both CLIs
+from .clean import asks
 from .extract import Extractor, OllamaExtractor
 from .failures import failed_calls, store_failures
 from .fallback import heuristic_bucket
@@ -42,10 +43,12 @@ def ingest_session(
     skipped, failures). With no memory it prints what it would store."""
     extractor_name = extractor.name if extractor else "heuristic"
     classified = skipped = failures = 0
+    ask = ""
     for episode in segment(source, session_id, turns):
         bucketed = extractor.extract(episode) if extractor else None
         if bucketed is None:
-            bucketed = heuristic_bucket(episode)
+            bucketed = heuristic_bucket(episode, earlier_ask=ask)
+        ask = (asks(episode) or [ask])[-1]
         if memory is None:
             print(f"[{bucketed.category}] {bucketed.task} -> {bucketed.action}")
             for f in failed_calls(episode):
