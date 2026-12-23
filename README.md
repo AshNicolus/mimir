@@ -444,7 +444,9 @@ passed over, and an episode that only carries on takes the previous one's task.
 The action is what the assistant said it did, cut to 200 characters.
 With `--model`, a local Ollama model writes a short task and action. If it errors,
 times out, or replies with something unusable, that episode falls back to the
-heuristic, so one bad reply never stalls a run.
+heuristic, so one bad reply never stalls a run. If Ollama can't be reached, the
+rest of the run falls back too. The run ends by saying how many episodes fell
+back and why, and a row's `distiller` is `ollama` only if the model classified it.
 
 **Outcomes are inferred, not observed.** Mimir reads the log and never reruns
 anything. The last signal in the episode decides: a test run that passed or failed,

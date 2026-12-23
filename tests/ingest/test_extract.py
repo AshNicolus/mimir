@@ -71,3 +71,4 @@ def test_ollama_extractor_abstains_when_unreachable():
     # abstain (return None), not raise, so the caller can fall back cleanly.
     extractor = OllamaExtractor(model="does-not-matter", host="http://127.0.0.1:1", timeout=1.0)
     assert extractor.extract(make_episode()) is None
+    assert extractor.abstained == {"could not reach Ollama at http://127.0.0.1:1": 1}
