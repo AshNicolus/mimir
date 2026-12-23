@@ -150,7 +150,7 @@ class PostgresStorage(Storage):
                 f"schema must be a plain SQL identifier not starting with pg_, got {schema!r}"
             )
         self.dsn = dsn
-        self.db_path = redact(dsn)  # what memory_stats and errors may show
+        self.db_path = redact(dsn)  # safe to show; dsn is not
         self.schema = schema
         self.clusterer = clusterer or ExactClusterer()
         self.registry_lock = threading.Lock()

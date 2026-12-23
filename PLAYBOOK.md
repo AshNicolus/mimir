@@ -754,14 +754,15 @@ assert tools.recommend_action("deploy")["recommended_action"] == "roll back firs
 The tools are shaped around the fact that a language model, not your code, is
 calling them:
 
-- `k` and `n` are clamped, so a runaway request cannot flood the client's context.
-- Stored embeddings are left out of tool output, because hundreds of floats are of
-  no use to a client.
+- The server answers in short text instead of those dicts: one line per past
+  attempt, with long text cut. A single attempt comes back whole, so `k=1` shows
+  the rest.
+- `k` is capped at 10, so a runaway request cannot flood the client's context.
 - A rejected argument says what to send instead ("score must be between 0 and 1"),
   rather than surfacing a validation error written for library authors.
-- A record whose score contradicts its outcome still lands, but the response
-  carries a `warnings` list saying so. The same check writes to stderr in library
-  use, where nobody reading through MCP would ever see it.
+- A record whose score contradicts its outcome still lands, but the reply says so.
+  The same check writes to stderr in library use, where nobody reading through MCP
+  would ever see it.
 
 ### Semantic recall end to end
 
