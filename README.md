@@ -687,6 +687,10 @@ What works today, with no LLM anywhere in the read or write path:
 
 Not built yet: materialized strategy rows, planned for 0.4.0 (see the Roadmap above). See the [Playbook](PLAYBOOK.md) for a basic-to-advanced guide, or run the whole loop yourself in the [demo notebook](https://github.com/AshNicolus/mimir/blob/main/examples/mimir_demo.ipynb). APIs may still change before `1.0`. Feedback and ideas welcome.
 
+## Sponsor
+
+Mimir is free and MIT licensed. If you find it useful, you can [sponsor its development](https://github.com/sponsors/AshNicolus).
+
 ## License
 
 MIT
