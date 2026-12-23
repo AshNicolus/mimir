@@ -71,6 +71,11 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
         python-version: ["3.10", "3.14"]
+        # No macOS on main: a PR must be up to date to merge, so its own run already
+        # tested the same files. GitHub is short of macOS machines and fails a job
+        # that waits 15 minutes for one (actions/runner-images#15291).
+        exclude:
+          - os: ${{ github.ref == 'refs/heads/main' && 'macos-latest' || 'none' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
