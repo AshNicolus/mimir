@@ -53,6 +53,8 @@ def ingest_session(
             print(f"[{bucketed.category}] {bucketed.task} -> {bucketed.action}")
             for f in failed_calls(episode):
                 print(f"  failed: {f.action} -> {f.error}")
+                if f.fixed_by:
+                    print(f"  fixed by: {f.fixed_by}")
             classified += 1
             continue
         exp = store_episode(memory, episode, bucketed, extractor_name)

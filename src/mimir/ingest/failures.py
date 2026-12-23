@@ -3,7 +3,8 @@
 An episode's summary says what the agent ended up doing, never which command
 broke on the way. Each failed call is stored as its own failure row, tagged
 with the project (the repo's git remote, so every clone agrees), so a later
-session can find it before repeating it.
+session can find it before repeating it. When the session shows clearly which
+command fixed it, that command is kept with it.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..models import Experience, Outcome
-from .models import Episode
+from .models import Episode, ToolCall, Turn
 
 if TYPE_CHECKING:  # the readers import error_line; keep them off the storage stack
     from ..core import Mimir
@@ -155,10 +156,50 @@ class Failure:
     call_id: str
     timestamp: datetime
     session_id: str  # the session it happened in, also when a resumed session copied it
+    fixed_by: str | None = None  # preview of the next command, when it clearly corrects this one
 
     @property
     def action(self) -> str:
         return f"{self.tool}: {self.command}"
+
+
+def last_part(word: str) -> str:
+    """``app`` for ``~/app``, ``$DIR/app/`` and ``app;``: what an error message still has of a
+    word once the shell has expanded it."""
+    return word.strip("/;&|()").rsplit("/", 1)[-1]
+
+
+def worked(result: ToolCall) -> bool:
+    """Not just started in the background, nor failed behind a pipe that hid the exit code."""
+    return (
+        result.signal in (None, "passed")
+        and not result.preview.startswith("Command running in background")
+        and error_line(result.preview) is None
+    )
+
+
+def fix_after(call: ToolCall, error: str, later: list[Turn]) -> str | None:
+    """The next command, if it worked and is clearly the failed one corrected.
+
+    Agents run many look-alike commands in a row, so being similar is not enough: it must
+    also have lost a word the error names, like the path that was not found. Commands after
+    the next one are left alone, because other work starts to pass for a fix there.
+    """
+    calls = [c for turn in later for c in turn.tool_calls]
+    retry = next((c for c in calls if c.name != "tool_result"), None)
+    if retry is None or retry.name != call.name:
+        return None
+    result = next((r for r in calls if r.name == "tool_result" and r.id == retry.id), None)
+    if result is None or not worked(result):
+        return None
+    old, new = set(call.preview.split()), set(retry.preview.split())
+    named = {last_part(w) for w in re.split(r"[\s:'\"`]+", error)}
+    # zsh reads =cmd as the path of cmd, so "echo =====" fails with "==== not found".
+    lost = {last_part(w).removeprefix("=") for w in old - new} & named
+    if not any(w and not w.isdigit() for w in lost):  # the next PR number is no correction
+        return None
+    # Over a third of all their words shared, which "cat a" and "cat b" do not reach.
+    return scrub(retry.preview) if 3 * len(old & new) > len(old | new) else None
 
 
 def failed_calls(episode: Episode) -> list[Failure]:
@@ -167,7 +208,7 @@ def failed_calls(episode: Episode) -> list[Failure]:
         c.id: c for t in episode.turns for c in t.tool_calls if c.id and c.name != "tool_result"
     }
     failures = []
-    for turn in episode.turns:
+    for i, turn in enumerate(episode.turns):
         for result in turn.tool_calls:
             call = calls.get(result.id) if result.name == "tool_result" else None
             if call is None or not result.error or call.name in SKIP_TOOLS:
@@ -181,6 +222,8 @@ def failed_calls(episode: Episode) -> list[Failure]:
                     result.id,
                     turn.timestamp,
                     turn.session_id or episode.session_id,
+                    # Calls made before the error came back are no reaction to it.
+                    fix_after(call, result.error, episode.turns[i + 1 :]),
                 )
             )
     return failures
@@ -202,6 +245,8 @@ def store_failures(memory: Mimir, episode: Episode, task: str) -> int:
         context.update(failure_reason=f.error, kind="tool_failure")
         if f.project:
             context["project"] = f.project
+        if f.fixed_by:
+            context["fixed_by"] = f.fixed_by
         memory.write(
             Experience(
                 id=failure_id(f.session_id, f.call_id),
