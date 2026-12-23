@@ -51,6 +51,23 @@ def test_replay_counts_the_repeat_and_catches_it_from_the_earlier_session(tmp_pa
     assert caught["tokens_saved"] == 1050
 
 
+def test_messages_copied_into_a_resumed_session_count_once(tmp_path):
+    project = tmp_path / "-w-app"
+    project.mkdir()
+    session(project / "b.jsonl", 1, "deploy the app to staging", "t1")
+    session(project / "a.jsonl", 2, "deploy the app to staging again", "t2")
+    resumed = (project / "b.jsonl").read_text() + "\n" + (project / "a.jsonl").read_text()
+    (project / "a.jsonl").write_text(resumed)  # sorts before the original by name
+
+    result = replay(tmp_path)
+
+    assert result["sessions"] == 2
+    assert result["agent_steps"] == 2
+    assert result["tokens"] == 2100
+    assert result["failed_calls"] == 2
+    assert result["without_mimir"]["repeated_failures"] == 1
+
+
 def test_replay_of_an_empty_history_is_all_zeros(tmp_path):
     result = replay(tmp_path)
     assert result["sessions"] == 0

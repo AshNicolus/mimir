@@ -19,8 +19,10 @@ shown lines on every later step until the session ends or is compacted. Both
 assume the agent heeds what it is shown.
 
 Events are replayed in timestamp order across all sessions, so nothing is
-known before it happened, even when sessions overlap. Prints aggregate numbers
-only, never session content, and never touches your Mimir store.
+known before it happened, even when sessions overlap. When a session is resumed
+or forked, Claude Code copies the old messages into the new file; each is counted
+once. Prints aggregate numbers only, never session content, and never touches
+your Mimir store.
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ from mimir.ingest.cli import ingest_session
 from mimir.ingest.compress import CHARS_PER_TOKEN
 from mimir.ingest.failures import failed_calls, project_of, store_failures
 from mimir.ingest.fallback import heuristic_bucket
-from mimir.ingest.models import Episode
+from mimir.ingest.models import Episode, Turn
 from mimir.ingest.readers import claude_code
 from mimir.ingest.readers.claude_code import parse_timestamp
 from mimir.ingest.segment import segment
@@ -85,8 +87,15 @@ def warning_signature(exp) -> tuple[str, str]:
     return signature(tool, command, exp.context.get("failure_reason", ""))
 
 
-def read_usage(path: Path):
-    """Per session: [(step time, tokens)], {tool call id: tokens}, [compaction times]."""
+def turn_key(turn: Turn) -> tuple:
+    """Equal for a message and its copy in a resumed session's file."""
+    return turn.timestamp, turn.role, turn.text, tuple(c.id for c in turn.tool_calls)
+
+
+def read_usage(path: Path, seen: set[str]):
+    """Per session: [(step time, tokens)], {tool call id: tokens}, [compaction times].
+
+    Skips the steps in ``seen``, which an earlier session's file already had, and adds its own."""
     steps, per_call, compactions = {}, {}, []
     for line in open(path, encoding="utf-8"):
         try:
@@ -107,11 +116,14 @@ def read_usage(path: Path):
             for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
         ) + (usage.get("output_tokens") or 0)
         key = message.get("id") or entry.get("uuid")
+        if key in seen:
+            continue
         steps.setdefault(key, (ts, tokens, []))
         content = message.get("content")
         for block in content if isinstance(content, list) else []:
             if isinstance(block, dict) and block.get("type") == "tool_use":
                 steps[key][2].append(block.get("id"))
+    seen.update(steps)
     for ts, tokens, ids in steps.values():
         for call_id in ids:
             per_call[call_id] = tokens // len(ids)  # a step that made several calls splits its cost
@@ -119,12 +131,15 @@ def read_usage(path: Path):
 
 
 def replay(root: Path, k: int = SHOWN, record_every: int = RECORD_EVERY) -> dict:
-    sessions = []
-    for path in claude_code.find_sessions(root):
-        turns = claude_code.read_session(path)
-        if turns:
-            sessions.append((path, turns, *read_usage(path)))
-    sessions.sort(key=lambda s: s[1][0].timestamp)
+    files = [(path, claude_code.read_session(path)) for path in claude_code.find_sessions(root)]
+    # Oldest ending first: the original of a copied message is in the session that stopped first.
+    files = sorted((f for f in files if f[1]), key=lambda f: f[1][-1].timestamp)
+    sessions, seen_turns, seen_steps = [], set(), set()
+    for path, turns in files:
+        new = [t for t in turns if turn_key(t) not in seen_turns]
+        seen_turns.update(turn_key(t) for t in new)
+        if new:
+            sessions.append((path, new, *read_usage(path, seen_steps)))
 
     events = []  # (time, order, kind, payload); order puts session ends first on a tie
     episodes = []
