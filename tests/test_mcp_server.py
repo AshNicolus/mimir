@@ -251,6 +251,13 @@ def test_the_tool_list_stays_cheap(server):
     assert len(server.instructions) + len(json.dumps(given)) < 2200
 
 
+def test_only_the_lookup_asks_to_be_loaded_from_the_start(server):
+    # Claude Code hides MCP tools until the agent searches for them, and that search
+    # costs a step. Always loading the others would cost every session for nothing.
+    always = {t.name for t in listed(server) if (t.meta or {}).get("anthropic/alwaysLoad")}
+    assert always == {"recall_experiences"}
+
+
 def reply(server, name, **args):
     """The text an agent reads back from a tool call."""
     result = asyncio.run(server.call_tool(name, args))

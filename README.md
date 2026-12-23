@@ -365,13 +365,16 @@ Connecting only makes the tools available; the agent still needs to know when to
 reach for them. Put something like this in your `CLAUDE.md`, `AGENTS.md`, or
 Cursor rules:
 
-> When a command fails, or a task looks like one done before, call
-> `recall_experiences` once with that command or task before trying again.
-> After finishing, call `record_experience` with what you did and how it went, or
-> `record_failure` with the reason if it did not work.
+> When a command fails, call `recall_experiences` with that command, in the same
+> step as your next command. When a fix took several tries to find, save it with
+> `record_experience` once it works. Don't record routine work.
 
-Every lookup costs tokens too, so this asks for one when the agent is stuck, not
-before every task.
+On every step the model reads the whole conversation again, usually from a cheaper
+cache. A lookup that shares a step with other work adds only its own few hundred
+tokens; a call on its own costs one more read of everything. That is also why this
+doesn't ask for a record after every task. If you run
+[`mimir-ingest`](#backfill-memory-from-past-sessions), leave the recording out: it
+stores your tasks and failed commands from the session logs without using a step.
 
 ### What the agent gets
 

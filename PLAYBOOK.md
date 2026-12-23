@@ -758,6 +758,8 @@ calling them:
   attempt, with long text cut. A single attempt comes back whole, so `k=1` shows
   the rest.
 - `k` is capped at 10, so a runaway request cannot flood the client's context.
+- `recall_experiences` asks Claude Code to load it from the start. Claude Code hides
+  MCP tools until the agent searches for them, and that search costs a step.
 - A rejected argument says what to send instead ("score must be between 0 and 1"),
   rather than surfacing a validation error written for library authors.
 - A record whose score contradicts its outcome still lands, but the reply says so.
