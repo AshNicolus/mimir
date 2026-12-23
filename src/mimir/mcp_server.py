@@ -9,7 +9,7 @@ Run it with the ``mimir-mcp`` console script, which needs the ``mcp`` extra.
 
 The tool logic lives in :class:`MimirTools`, which never imports the MCP SDK, so
 it can be tested and reused on its own. :func:`build_server` is the thin layer
-that exposes those methods as MCP tools.
+that exposes those methods as MCP tools and answers in short text.
 """
 
 from __future__ import annotations
@@ -23,9 +23,12 @@ from .core import Mimir
 from .models import Experience, Outcome, OutcomeScoreWarning, Recommendation
 
 DEFAULT_DB_PATH = Path.home() / ".mimir" / "memory.db"
-MAX_RECALL = 50  # keep a runaway k from flooding the client's context
-MAX_RECENT = 100
+MAX_RECALL = 10  # keep a runaway k from flooding the client's context
+TASK_CHARS = 80  # enough to tell whether a past task is the same one
+TEXT_CHARS = 200
 OUTCOMES = tuple(o.value for o in Outcome)
+# Context keys mimir-ingest adds to its rows; an agent reading a result can't use them.
+INGEST_KEYS = frozenset({"agent", "session_id", "category", "source", "distiller", "kind"})
 
 
 def default_db_path() -> str:
@@ -107,6 +110,34 @@ def recommendation_to_dict(rec: Recommendation) -> dict[str, Any]:
     }
 
 
+def shorten(text: str, limit: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def attempts_to_text(attempts: list[dict[str, Any]]) -> str:
+    """One line per attempt, because the agent pays for every character it reads.
+
+    Long text is cut when there are several. A single attempt comes back whole,
+    with its line breaks shown as \\n so it is still one line.
+    """
+    fit = shorten if len(attempts) > 1 else lambda text, limit: text.replace("\n", "\\n")
+    lines = []
+    for a in attempts:
+        tags = dict(a["context"])
+        reason = tags.pop("failure_reason", None)
+        if "session_id" in tags:  # mimir-ingest wrote this row, so these are not the caller's
+            tags = {k: v for k, v in tags.items() if k not in INGEST_KEYS}
+        parts = [f"{a['outcome']} {a['created_at'][:10]}: {fit(a['action'], TEXT_CHARS)}"]
+        if reason:
+            parts.append(f"reason: {fit(str(reason), TEXT_CHARS)}")
+        parts.append(f"task: {fit(a['task'], TASK_CHARS)}")
+        if tags:
+            parts.append(fit(", ".join(f"{k}={v}" for k, v in tags.items()), TASK_CHARS))
+        lines.append(" | ".join(parts))
+    return "\n".join(lines) or "No matching past attempts."
+
+
 class MimirTools:
     """The MCP tool bodies, as plain Python over a Mimir store."""
 
@@ -153,7 +184,7 @@ class MimirTools:
     def recall_experiences(
         self,
         query: str,
-        k: int = 5,
+        k: int = 3,
         outcome: str | None = None,
     ) -> dict[str, Any]:
         hits = self.memory.recall(
@@ -174,19 +205,13 @@ class MimirTools:
             }
         return {"task": task, "found": True, **recommendation_to_dict(rec)}
 
-    def recent_experiences(self, n: int = 10) -> dict[str, Any]:
-        hits = self.memory.recent(clamp(n, 1, MAX_RECENT))
-        return {"count": len(hits), "experiences": [experience_to_dict(e) for e in hits]}
-
-    def memory_stats(self) -> dict[str, Any]:
-        return {"total_experiences": self.memory.count(), "db_path": self.memory.storage.db_path}
-
 
 def build_server(tools: MimirTools, name: str = "mimir"):
     """Register the tools on an MCP server and return it.
 
-    Each docstring below is what the client's model reads to decide when to call
-    the tool, so they are written as guidance rather than as API notes.
+    The instructions and docstrings below sit in the client's context all session,
+    so they are kept short and written for the model that reads them. Results are
+    text, not structured output, which would send every result a second time.
     """
     try:
         from mcp.server import MCPServer
@@ -205,78 +230,77 @@ def build_server(tools: MimirTools, name: str = "mimir"):
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
 
-    server = MCPServer(
+    class Server(MCPServer):
+        async def list_tools(self):
+            # The SDK titles every field ("title": "Task" on task): 100 tokens a session.
+            listed = await super().list_tools()
+            for tool in listed:
+                for schema in (tool.input_schema, *tool.input_schema["properties"].values()):
+                    schema.pop("title", None)
+            return listed
+
+    server = Server(
         name=name,
         instructions=(
-            "Experience memory shared across sessions and tools. Before starting a "
-            "task, call recommend_action to see what has worked and recall_experiences "
-            "to see what has failed. After finishing, record what you did and how it "
-            "went, so future sessions benefit."
+            "Memory of past attempts, shared across sessions and tools. When a command "
+            "fails or a task looks familiar, call recall_experiences once with that command "
+            "or task before trying again. When you finish, record what you did and how it went."
         ),
     )
     read_only = ToolAnnotations(read_only_hint=True)
     writes = ToolAnnotations(read_only_hint=False, destructive_hint=False)
 
-    @server.tool(annotations=writes)
+    @server.tool(annotations=writes, structured_output=False)
     def record_experience(
         task: str,
         action: str,
         outcome: str = "success",
         score: float | None = None,
         context: dict | None = None,
-    ) -> dict[str, Any]:
-        """Record what was tried on a task and how it turned out.
+    ) -> str:
+        """Save what was tried on a task and how it went, in a sentence each.
 
-        Call this after finishing a task. ``outcome`` is success, failure, or
-        partial. ``score`` (0 to 1) defaults from the outcome. Put stable tags
-        like repo, language, or service in ``context`` so it can be filtered later.
+        outcome: success, failure or partial. score: 0 to 1, optional.
+        context: tags such as repo or service.
         """
-        return call(tools.record_experience, task, action, outcome, score, context)
+        stored = call(tools.record_experience, task, action, outcome, score, context)
+        return "\n".join([f"Recorded as {stored['outcome']}.", *stored.get("warnings", [])])
 
-    @server.tool(annotations=writes)
+    @server.tool(annotations=writes, structured_output=False)
     def record_failure(
         task: str,
         action: str,
         reason: str | None = None,
         context: dict | None = None,
-    ) -> dict[str, Any]:
-        """Record an approach that did not work, with the reason it failed.
+    ) -> str:
+        """Save an approach that did not work and why, so it is not repeated."""
+        call(tools.record_failure, task, action, reason, context)
+        return "Recorded as failure."
 
-        Worth doing every time: this is what lets a future session avoid the
-        same dead end.
+    @server.tool(annotations=read_only, structured_output=False)
+    def recall_experiences(query: str, k: int = 3, outcome: str | None = None) -> str:
+        """Find past attempts by task or command, best match first.
+
+        outcome: only success, failure or partial. Long text is cut when several
+        match; k=1 gives the best match whole.
         """
-        return call(tools.record_failure, task, action, reason, context)
+        return attempts_to_text(call(tools.recall_experiences, query, k, outcome)["experiences"])
 
-    @server.tool(annotations=read_only)
-    def recall_experiences(query: str, k: int = 5, outcome: str | None = None) -> dict[str, Any]:
-        """Find past experiences relevant to a query, most relevant first.
+    @server.tool(annotations=read_only, structured_output=False)
+    def recommend_action(task: str, explore: bool = False) -> str:
+        """The action with the best record for a task, never one that has only failed.
 
-        Pass ``outcome="failure"`` to see only what has gone wrong before, so a
-        known dead end can be avoided.
+        confidence: a cautious lower bound on its success rate.
+        explore: may pick a less proven action.
         """
-        return call(tools.recall_experiences, query, k, outcome)
-
-    @server.tool(annotations=read_only)
-    def recommend_action(task: str, explore: bool = False) -> dict[str, Any]:
-        """Suggest the action with the best track record for a task.
-
-        Confidence is a conservative lower bound on the success rate of the
-        recorded outcomes, so a threshold (for example, reuse above 0.7) errs
-        toward caution; it is only as good as those outcomes. Actions that have
-        only ever failed are never suggested. Set ``explore`` to sample a
-        promising but less proven action instead of always the safest one.
-        """
-        return call(tools.recommend_action, task, explore)
-
-    @server.tool(annotations=read_only)
-    def recent_experiences(n: int = 10) -> dict[str, Any]:
-        """List the newest experiences, by when each happened, newest first."""
-        return call(tools.recent_experiences, n)
-
-    @server.tool(annotations=read_only)
-    def memory_stats() -> dict[str, Any]:
-        """Report how many experiences are stored and where the database lives."""
-        return call(tools.memory_stats)
+        rec = call(tools.recommend_action, task, explore)
+        if not rec["found"]:
+            return "No relevant experience yet."
+        return (
+            f"confidence {rec['confidence']:.2f} ({rec['success_count']} succeeded, "
+            f"{rec['failure_count']} failed, {rec['partial_count']} partial): "
+            f"{rec['recommended_action']}"
+        )
 
     return server
 

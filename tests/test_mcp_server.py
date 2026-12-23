@@ -5,6 +5,7 @@ separate from the protocol wiring.
 """
 
 import asyncio
+import json
 
 import pytest
 
@@ -12,6 +13,7 @@ from mimir import Mimir
 from mimir.mcp_server import (
     DEFAULT_DB_PATH,
     MimirTools,
+    attempts_to_text,
     build_server,
     clamp,
     default_db_path,
@@ -73,22 +75,49 @@ def test_recommend_can_explore(tools):
     assert tools.recommend_action("api latency", explore=True)["found"] is True
 
 
-def test_recent_and_stats(tools):
-    tools.record_experience("first task", "first action")
-    tools.record_experience("second task", "second action")
-
-    recent = tools.recent_experiences()
-    assert recent["count"] == 2
-    assert recent["experiences"][0]["task"] == "second task"  # newest first
-    assert tools.memory_stats()["total_experiences"] == 2
-
-
 def test_oversized_requests_are_clamped(tools):
     for i in range(12):
         tools.record_experience(f"task {i} about latency", "an action")
 
-    assert tools.recall_experiences("latency", k=10_000)["count"] <= 50
-    assert tools.recent_experiences(n=10_000)["count"] <= 100
+    assert tools.recall_experiences("latency", k=10_000)["count"] == 10
+
+
+def attempt(**fields):
+    return {
+        "outcome": "success",
+        "created_at": "2026-12-20T10:00:00+00:00",
+        "task": "fix api latency",
+        "action": "add a cache",
+        "context": {},
+        **fields,
+    }
+
+
+def test_each_attempt_is_one_line_with_what_an_agent_can_use():
+    imported = {"agent": "claude-code", "session_id": "058eafd2", "kind": "tool_failure"}
+    failed = attempt(
+        outcome="failure",
+        action="raise the\n  thread count",
+        context={**imported, "failure_reason": "thrashing", "project": "github.com/acme/api"},
+    )
+    # The caller's own tags show, even ones that share a name with an imported row's.
+    tagged = attempt(context={"source": "billing.csv", "repo": "api"})
+    assert attempts_to_text([attempt(), failed, tagged]).splitlines() == [
+        "success 2026-12-20: add a cache | task: fix api latency",
+        "failure 2026-12-20: raise the thread count | reason: thrashing"
+        " | task: fix api latency | project=github.com/acme/api",
+        "success 2026-12-20: add a cache | task: fix api latency | source=billing.csv, repo=api",
+    ]
+
+
+def test_long_text_is_cut_unless_the_attempt_is_alone():
+    context = {"failure_reason": "r" * 5000, "repo": "x" * 5000}
+    long = attempt(task="t" * 5000, action="a" * 5000, context=context)
+    lines = attempts_to_text([long, long]).splitlines()
+    assert len(lines) == 2 and all(len(line) < 620 for line in lines)
+    whole = attempts_to_text([long])
+    assert all(char * 5000 in whole for char in "tarx")
+    assert "if x:\\n    y()" in attempts_to_text([attempt(action="if x:\n    y()")])
 
 
 def test_bad_outcome_names_the_valid_options(tools):
@@ -184,8 +213,6 @@ EXPECTED_TOOLS = {
     "record_failure",
     "recall_experiences",
     "recommend_action",
-    "recent_experiences",
-    "memory_stats",
 }
 
 
@@ -213,19 +240,46 @@ def test_read_and_write_tools_are_annotated(server):
     modes = {t.name: t.annotations.read_only_hint for t in listed(server)}
     assert modes["recall_experiences"] is True
     assert modes["recommend_action"] is True
-    assert modes["memory_stats"] is True
     assert modes["record_experience"] is False
     assert modes["record_failure"] is False
 
 
-def test_calling_a_tool_through_the_server_writes_to_the_store(server, tools):
-    asyncio.run(
-        server.call_tool(
-            "record_experience",
-            {"task": "fix the deploy", "action": "roll back first", "outcome": "success"},
-        )
-    )
-    assert tools.memory_stats()["total_experiences"] == 1
+def test_the_tool_list_stays_cheap(server):
+    # A client gives the model all of this every session, used or not. At about
+    # 4 characters per token, this holds it under 550 tokens.
+    given = [(t.name, t.description, t.input_schema) for t in listed(server)]
+    assert len(server.instructions) + len(json.dumps(given)) < 2200
+
+
+def reply(server, name, **args):
+    """The text an agent reads back from a tool call."""
+    result = asyncio.run(server.call_tool(name, args))
+    assert result.structured_content is None  # it would send the whole reply twice
+    return "".join(block.text for block in result.content)
+
+
+def test_an_agent_records_and_looks_up_in_short_text(server, tools):
+    assert reply(server, "recall_experiences", query="deploy") == "No matching past attempts."
+    assert reply(server, "recommend_action", task="deploy") == "No relevant experience yet."
+
+    task = "fix the deploy"
+    saved = reply(server, "record_experience", task=task, action="roll back first")
+    assert saved == "Recorded as success."
+    failed = reply(server, "record_failure", task=task, action="retry", reason="same error")
+    assert failed == "Recorded as failure."
+    assert tools.memory.count() == 2
+
+    found = reply(server, "recall_experiences", query="deploy", outcome="failure")
+    assert found.startswith("failure ")
+    assert found.endswith(": retry | reason: same error | task: fix the deploy")
+    best = reply(server, "recommend_action", task="deploy")
+    assert best == "confidence 0.23 (1 succeeded, 0 failed, 0 partial): roll back first"
+
+
+def test_a_contradicting_score_is_reported_in_the_reply(server):
+    args = {"task": "a task", "action": "an action", "outcome": "failure", "score": 0.95}
+    said = reply(server, "record_experience", **args)
+    assert said.startswith("Recorded as failure.\n") and "contradicts" in said
 
 
 def test_a_rejected_argument_reaches_the_model_with_its_reason(server):

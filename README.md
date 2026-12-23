@@ -140,7 +140,7 @@ whether it worked.
 | Holds | Rules and conventions | Every attempt: task, action, outcome |
 | Kept current by | Hand edits | Each recorded outcome; replace stale entries with `supersede()`, or set `half_life_days` to let old evidence fade |
 | Failures | Only if someone writes them down | Recorded with the reason; an action that has only ever failed is never recommended |
-| Context use | The whole file, every session, growing with each rule | What each call returns (one recommendation, or 5 past attempts by default), plus the MCP tool list, about 1,000 tokens per session |
+| Context use | The whole file, every session, growing with each rule | What each call returns (one recommendation, or 3 past attempts by default), plus the MCP tool list: under 600 tokens per session from 0.3.1, about 1,000 in 0.3.0 |
 | Team state | One repo's notes, as of the last edit | One shared store (SQLite on one machine, Postgres across many): what has been tried, what worked, what is a dead end |
 | Trust | Whatever the file says | A confidence computed from the recorded outcomes, citing the experiences behind it |
 
@@ -365,21 +365,25 @@ Connecting only makes the tools available; the agent still needs to know when to
 reach for them. Put something like this in your `CLAUDE.md`, `AGENTS.md`, or
 Cursor rules:
 
-> Before starting a non-trivial task, call `recommend_action` for the task, and
-> `recall_experiences` with `outcome="failure"` to see what has already failed.
+> When a command fails, or a task looks like one done before, call
+> `recall_experiences` once with that command or task before trying again.
 > After finishing, call `record_experience` with what you did and how it went, or
 > `record_failure` with the reason if it did not work.
+
+Every lookup costs tokens too, so this asks for one when the agent is stuck, not
+before every task.
 
 ### What the agent gets
 
 | Tool | What it does |
 |---|---|
 | `recommend_action` | The action with the best track record, plus a confidence you can threshold on |
-| `recall_experiences` | Relevant past attempts, filterable to just the failures |
+| `recall_experiences` | Relevant past attempts, one line each, filterable to just the failures |
 | `record_experience` | Store what was tried and how it turned out |
 | `record_failure` | Store a dead end with the reason, so it is not repeated |
-| `recent_experiences` | The newest entries, for a quick look at what has been learned |
-| `memory_stats` | How many experiences are stored, and where |
+
+Answers are short text, because the agent pays for every token it reads. The full
+records, with ids, scores, and all their context, are in the Python API.
 
 The read-only tools are annotated as such, so clients that honor MCP tool
 annotations can prompt you only for writes.
@@ -609,8 +613,8 @@ mimir-ingest run           # backfills into it too
 - **Separate stores in one database.** `PostgresStorage(url, schema="team_a")`
   keeps each store in its own schema, created on first use. Schema upgrades take
   an advisory lock, so many agents can start at once.
-- **Passwords stay out of sight.** `memory_stats` and other places that show where
-  the store lives mask the password.
+- **Passwords stay out of sight.** `memory.storage.db_path`, which says where the
+  store lives, masks the password.
 
 **Vector recall uses pgvector when the server has it.** With an embedder
 configured, Mimir installs the `vector` extension if it can, then builds an HNSW
@@ -636,7 +640,7 @@ usually offer pgvector; on your own server, install it first.
 
 | Release | Planned |
 |---|---|
-| **0.3.1** | Codex session backfill in `mimir-ingest`, alongside Claude Code and Cursor |
+| **0.3.1** | Codex session backfill in `mimir-ingest`, alongside Claude Code and Cursor. An MCP server that costs the agent fewer tokens |
 | **0.4.0** | Strategy extraction (phase 4): turn experiences into reusable strategies with confidence. Reflections feed back into `recall()` and `recommend()` |
 | **Later** | Async worker for the batch reflection engine, and a Redis cache for hot experiences (scaling path steps 3 and 4) |
 

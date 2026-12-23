@@ -59,7 +59,7 @@ def test_postgres_url_routes_to_postgres_and_hides_the_password():
     m = Mimir(DSN)
     try:
         assert isinstance(m.storage, PostgresStorage)
-        assert m.storage.db_path == redact(DSN)  # what memory_stats shows MCP clients
+        assert m.storage.db_path == redact(DSN)
     finally:
         m.close()
 
