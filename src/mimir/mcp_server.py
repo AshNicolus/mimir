@@ -27,10 +27,8 @@ MAX_RECALL = 10  # keep a runaway k from flooding the client's context
 TASK_CHARS = 80  # enough to tell whether a past task is the same one
 TEXT_CHARS = 200
 OUTCOMES = tuple(o.value for o in Outcome)
-# Context keys the library writes for itself; an agent reading a result can't use them.
-OWN_KEYS = frozenset(
-    {"agent", "session_id", "category", "source", "distiller", "kind", "failure_reason"}
-)
+# Context keys mimir-ingest adds to its rows; an agent reading a result can't use them.
+INGEST_KEYS = frozenset({"agent", "session_id", "category", "source", "distiller", "kind"})
 
 
 def default_db_path() -> str:
@@ -120,17 +118,22 @@ def shorten(text: str, limit: int) -> str:
 def attempts_to_text(attempts: list[dict[str, Any]]) -> str:
     """One line per attempt, because the agent pays for every character it reads.
 
-    Long text is cut when there are several; a single attempt comes back whole.
+    Long text is cut when there are several. A single attempt comes back whole,
+    with its line breaks shown as \\n so it is still one line.
     """
-    fit = shorten if len(attempts) > 1 else lambda text, limit: text
+    fit = shorten if len(attempts) > 1 else lambda text, limit: text.replace("\n", "\\n")
     lines = []
     for a in attempts:
+        tags = dict(a["context"])
+        reason = tags.pop("failure_reason", None)
+        if "session_id" in tags:  # mimir-ingest wrote this row, so these are not the caller's
+            tags = {k: v for k, v in tags.items() if k not in INGEST_KEYS}
         parts = [f"{a['outcome']} {a['created_at'][:10]}: {fit(a['action'], TEXT_CHARS)}"]
-        if reason := a["context"].get("failure_reason"):
+        if reason:
             parts.append(f"reason: {fit(str(reason), TEXT_CHARS)}")
         parts.append(f"task: {fit(a['task'], TASK_CHARS)}")
-        if tags := ", ".join(f"{k}={v}" for k, v in a["context"].items() if k not in OWN_KEYS):
-            parts.append(fit(tags, TASK_CHARS))
+        if tags:
+            parts.append(fit(", ".join(f"{k}={v}" for k, v in tags.items()), TASK_CHARS))
         lines.append(" | ".join(parts))
     return "\n".join(lines) or "No matching past attempts."
 
@@ -278,7 +281,8 @@ def build_server(tools: MimirTools, name: str = "mimir"):
     def recall_experiences(query: str, k: int = 3, outcome: str | None = None) -> str:
         """Find past attempts by task or command, best match first.
 
-        outcome: only success, failure or partial. Long text is cut unless k=1.
+        outcome: only success, failure or partial. Long text is cut when several
+        match; k=1 gives the best match whole.
         """
         return attempts_to_text(call(tools.recall_experiences, query, k, outcome)["experiences"])
 
@@ -293,9 +297,9 @@ def build_server(tools: MimirTools, name: str = "mimir"):
         if not rec["found"]:
             return "No relevant experience yet."
         return (
-            f"{rec['recommended_action']}\nconfidence {rec['confidence']:.2f}: "
-            f"{rec['success_count']} succeeded, {rec['failure_count']} failed, "
-            f"{rec['partial_count']} partial"
+            f"confidence {rec['confidence']:.2f} ({rec['success_count']} succeeded, "
+            f"{rec['failure_count']} failed, {rec['partial_count']} partial): "
+            f"{rec['recommended_action']}"
         )
 
     return server

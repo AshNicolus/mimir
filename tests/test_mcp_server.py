@@ -94,15 +94,19 @@ def attempt(**fields):
 
 
 def test_each_attempt_is_one_line_with_what_an_agent_can_use():
+    imported = {"agent": "claude-code", "session_id": "058eafd2", "kind": "tool_failure"}
     failed = attempt(
         outcome="failure",
         action="raise the\n  thread count",
-        context={"repo": "api", "failure_reason": "thrashing", "session_id": "058eafd2"},
+        context={**imported, "failure_reason": "thrashing", "project": "github.com/acme/api"},
     )
-    assert attempts_to_text([attempt(), failed]).splitlines() == [
+    # The caller's own tags show, even ones that share a name with an imported row's.
+    tagged = attempt(context={"source": "billing.csv", "repo": "api"})
+    assert attempts_to_text([attempt(), failed, tagged]).splitlines() == [
         "success 2026-12-20: add a cache | task: fix api latency",
         "failure 2026-12-20: raise the thread count | reason: thrashing"
-        " | task: fix api latency | repo=api",
+        " | task: fix api latency | project=github.com/acme/api",
+        "success 2026-12-20: add a cache | task: fix api latency | source=billing.csv, repo=api",
     ]
 
 
@@ -113,6 +117,7 @@ def test_long_text_is_cut_unless_the_attempt_is_alone():
     assert len(lines) == 2 and all(len(line) < 620 for line in lines)
     whole = attempts_to_text([long])
     assert all(char * 5000 in whole for char in "tarx")
+    assert "if x:\\n    y()" in attempts_to_text([attempt(action="if x:\n    y()")])
 
 
 def test_bad_outcome_names_the_valid_options(tools):
@@ -268,7 +273,7 @@ def test_an_agent_records_and_looks_up_in_short_text(server, tools):
     assert found.startswith("failure ")
     assert found.endswith(": retry | reason: same error | task: fix the deploy")
     best = reply(server, "recommend_action", task="deploy")
-    assert best == "roll back first\nconfidence 0.23: 1 succeeded, 0 failed, 0 partial"
+    assert best == "confidence 0.23 (1 succeeded, 0 failed, 0 partial): roll back first"
 
 
 def test_a_contradicting_score_is_reported_in_the_reply(server):
