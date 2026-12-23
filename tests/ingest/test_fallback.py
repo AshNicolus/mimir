@@ -169,6 +169,17 @@ def ran(command: str, signal: str | None, minute: int) -> list[Turn]:
         ("git push origin main", None, Outcome.SUCCESS),
         ("git push origin main", "error", Outcome.PARTIAL),
         ("cat old.log", "failed", Outcome.PARTIAL),
+        ("cat pytest.log", "failed", Outcome.PARTIAL),
+        ("pytest.ini", "failed", Outcome.PARTIAL),
+        ("echo 'git push'", None, Outcome.PARTIAL),
+        ('git commit -m "then\ngit push"', None, Outcome.PARTIAL),
+        ("git commit -F - <<'EOF'\ngit push\nEOF", None, Outcome.PARTIAL),
+        ("git commit -F - <<'EOF'\nwhy\nEOF\ngit push", None, Outcome.SUCCESS),
+        ("cd app && CI=1 uv run pytest -q", "passed", Outcome.SUCCESS),
+        (".venv/bin/python -m pytest", "passed", Outcome.SUCCESS),
+        ('CI=1 timeout 300 "$W/bin/python" -m pytest -q', "passed", Outcome.SUCCESS),
+        ("timeout 60 .venv/bin/pytest", "failed", Outcome.FAILURE),
+        ("git -C app push", None, Outcome.SUCCESS),
     ],
 )
 def test_outcome_from_what_commands_did(command, signal, expected):
@@ -201,3 +212,27 @@ def test_an_episode_that_only_carries_on_takes_the_earlier_ask():
 def test_asking_for_a_merge_is_not_a_success():
     assert infer_outcome(episode_of("fix the bug", "merge it")) is Outcome.PARTIAL
     assert infer_outcome(episode_of("fix the bug", "merged #88")) is Outcome.SUCCESS
+
+
+@pytest.mark.parametrize("text", ["nothing works", "it never works", "not great"])
+def test_a_negated_positive_is_a_failure(text):
+    assert infer_outcome(episode_of("fix the bug", text)) is Outcome.FAILURE
+
+
+@pytest.mark.parametrize("text", ["still broken", "it\u2019s still not working", "perfect, thanks"])
+def test_a_bare_verdict_does_not_become_the_task(text):
+    ep = episode_of(text)
+    assert heuristic_bucket(ep, earlier_ask="fix the 502").task == "fix the 502"
+    # It judges the earlier episode, so this one's outcome stays open.
+    assert infer_outcome(ep) is Outcome.PARTIAL
+
+
+def test_a_report_that_names_the_broken_thing_is_a_task():
+    ep = episode_of("login is not working")
+    assert heuristic_bucket(ep, earlier_ask="fix the 502").task == "login is not working"
+
+
+def test_only_the_shell_runs_commands():
+    turns = ran("git push", None, 1)
+    turns[0].tool_calls[0].name = "Write"
+    assert infer_outcome(Episode("claude-code", "s1", turns)) is Outcome.PARTIAL

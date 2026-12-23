@@ -23,7 +23,15 @@ CONTINUATION = "This session is being continued from a previous conversation"
 ACK_WORDS = frozenset(
     "yes yeah yep yup ok okay sure please go ahead do it that this continue proceed done "
     "good great nice cool perfect fine thanks thank you hi hello hey now and then next "
-    "works looks lets let's the for is all right alright so".split()
+    "works looks lets let's the for is all right alright so it's its but no".split()
+)
+NEGATIVE = re.compile(
+    r"\b(still (broken|fail(s|ing)|not( working)?)|(does|did|is)(n'?t| not) work(ing)?|not working"
+    r"|(nothing|never|no longer|none of (it|this|that|them)) works?|not (perfect|great)"
+    r"|(that|this|it)( i|')s (wrong|broken|worse)|made it worse|revert (it|this|that))\b"
+)
+POSITIVE = re.compile(
+    r"\b(thanks|thank you|works( now)?|perfect|looks good|great)\b|^(i |i've |done )?merged\b"
 )
 
 
@@ -44,7 +52,14 @@ def is_ack(text: str) -> bool:
     return set(re.findall(r"[^\W\d_]+(?:'[a-z]+)?", text.lower())) <= ACK_WORDS
 
 
+def names_work(text: str) -> bool:
+    """False for "go ahead" and for a bare verdict like "still broken";
+    "login is not working" still names the login."""
+    text = text.lower().replace("\u2019", "'")
+    return not is_ack(POSITIVE.sub("", NEGATIVE.sub("", text)))
+
+
 def asks(episode: Episode) -> list[str]:
     """The person's messages that name some work, oldest first."""
     texts = (human_text(t) for t in episode.turns if t.role == "user")
-    return [t for t in texts if t and not is_ack(t)]
+    return [t for t in texts if names_work(t)]

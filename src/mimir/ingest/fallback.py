@@ -9,7 +9,7 @@ import re
 
 from ..models import Outcome
 
-from .clean import asks, clean
+from .clean import NEGATIVE, POSITIVE, asks, clean
 from .models import Bucketed, Episode
 
 FIX_WORDS = ("fix", "bug", "error", "broken", "fail", "crash", "issue")
@@ -18,15 +18,21 @@ REFACTOR_WORDS = ("refactor", "clean up", "cleanup", "rename", "reorganize", "re
 ACTION_CHARS = 200
 TASK_CHARS = 200
 REACTION_CHARS = 200  # longer messages describe work, so a stray "great" in one means nothing
-NEGATIVE = re.compile(
-    r"\b(still (broken|fail(s|ing)|not)|(does|did|is)(n'?t| not) work(ing)?|not working"
-    r"|(that|this|it)( i|')s (wrong|broken|worse)|made it worse|revert (it|this|that))\b"
+# Quoted text and heredoc bodies are arguments, not commands. The preview may cut
+# either one short, so an unclosed one runs to the end.
+HEREDOC = re.compile(r"(<<-?\s*['\"]?(\w+)['\"]?[^\n]*)\n.*?(?:\n\s*\2\b|\Z)", re.DOTALL)
+QUOTED = re.compile(r"'[^']*(?:'|\Z)|\"(?:\\.|[^\"\\])*(?:\"|\Z)", re.DOTALL)
+# Where a command can start: a new line or after ; & | (, past any env vars and runner.
+# "-m pytest" counts anywhere, since the interpreter before it takes many forms ($PY).
+START = (
+    r"(?:(?:^|[;&|(])\s*(?:\w+=\S*\s+)*(?:timeout \S+\s+|time\s+)?"
+    r"(?:(?:uv|poetry|pipenv|hatch) run\s+|npx\s+)?(?:[^\s;&|(]*/)?|\s-m\s+)"
 )
-POSITIVE = re.compile(
-    r"\b(thanks|thank you|works( now)?|perfect|looks good|great)\b|^(i |i've |done )?merged\b"
+TEST_COMMAND = re.compile(
+    START + r"(?:pytest|jest|vitest|(?:npm|yarn|pnpm)(?: run)? test|(?:cargo|make) test)(?![\w.-])",
+    re.MULTILINE,
 )
-TEST_COMMAND = re.compile(r"\b(pytest|jest|vitest|(npm|yarn|pnpm)( run)? test|(cargo|make) test)\b")
-SHIP_COMMAND = re.compile(r"\bgit push\b|\bgh pr merge\b")
+SHIP_COMMAND = re.compile(START + r"(?:git (?:-C \S+ )?push|gh pr merge)(?![\w.-])", re.MULTILINE)
 
 
 def heuristic_bucket(episode: Episode, earlier_ask: str = "") -> Bucketed:
@@ -86,8 +92,8 @@ def infer_outcome(episode: Episode) -> Outcome:
     for turn in clean(episode).turns:
         for call in turn.tool_calls:
             if call.name != "tool_result":
-                if call.id:
-                    commands[call.id] = call.preview
+                if call.id and call.name == "Bash":
+                    commands[call.id] = QUOTED.sub("", HEREDOC.sub(r"\1", call.preview))
                 continue
             command = commands.get(call.id or "", "")
             if TEST_COMMAND.search(command) and call.signal in ("passed", "failed"):
@@ -95,7 +101,8 @@ def infer_outcome(episode: Episode) -> Outcome:
             elif SHIP_COMMAND.search(command) and call.signal is None:
                 outcome = Outcome.SUCCESS
         if turn.role == "user" and turn.text:
-            # The opening message is the ask ("login is not working"), not a reaction.
+            # The opening message is the ask ("login is not working"), not a reaction. When
+            # it is one ("still broken"), it judges the episode before, not this one's work.
             if asked and len(turn.text) <= REACTION_CHARS:
                 outcome = reaction(turn.text) or outcome
             asked = True
