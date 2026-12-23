@@ -85,11 +85,11 @@ def run(args: argparse.Namespace) -> None:
         print(f"{classified} episodes classified, nothing written (dry run)", file=sys.stderr)
     else:
         # The count delta can be smaller than what was stored: re-ingesting a
-        # session replaces its earlier rows rather than adding new ones.
+        # session replaces its earlier rows, and can remove ones stored twice.
         added = after - before
+        rows = f"{added} new rows" if added >= 0 else f"{-added} fewer rows"
         print(
-            f"{classified} classified, {failures} failed calls, {added} new rows, "
-            f"{skipped} skipped",
+            f"{classified} classified, {failures} failed calls, {rows}, {skipped} skipped",
             file=sys.stderr,
         )
 
