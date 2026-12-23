@@ -71,3 +71,19 @@ def test_ollama_extractor_abstains_when_unreachable():
     # abstain (return None), not raise, so the caller can fall back cleanly.
     extractor = OllamaExtractor(model="does-not-matter", host="http://127.0.0.1:1", timeout=1.0)
     assert extractor.extract(make_episode()) is None
+
+
+def test_ollama_is_called_directly_when_a_proxy_is_configured(monkeypatch):
+    dialed = []
+
+    def connect(address, *args, **kwargs):
+        dialed.append(address)
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr("socket.create_connection", connect)
+    monkeypatch.setattr("urllib.request._opener", None)  # urlopen keeps the proxies it saw first
+    monkeypatch.setenv("http_proxy", "http://proxy.example:3128")
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    OllamaExtractor(model="any").extract(make_episode())
+    assert dialed == [("localhost", 11434)]
