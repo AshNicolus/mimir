@@ -21,8 +21,8 @@ assume the agent heeds what it is shown.
 Events are replayed in timestamp order across all sessions, so nothing is
 known before it happened, even when sessions overlap. When a session is resumed
 or forked, Claude Code copies the old messages into the new file; each is counted
-once. Prints aggregate numbers only, never session content, and never touches
-your Mimir store.
+once, for the session it came from. Prints aggregate numbers only, never session
+content, and never touches your Mimir store.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from mimir.ingest.cli import ingest_session
 from mimir.ingest.compress import CHARS_PER_TOKEN
 from mimir.ingest.failures import failed_calls, project_of, store_failures
 from mimir.ingest.fallback import heuristic_bucket
-from mimir.ingest.models import Episode, Turn
+from mimir.ingest.models import Episode
 from mimir.ingest.readers import claude_code
 from mimir.ingest.readers.claude_code import parse_timestamp
 from mimir.ingest.segment import segment
@@ -87,65 +87,68 @@ def warning_signature(exp) -> tuple[str, str]:
     return signature(tool, command, exp.context.get("failure_reason", ""))
 
 
-def turn_key(turn: Turn) -> tuple:
-    """Equal for a message and its copy in a resumed session's file."""
-    return turn.timestamp, turn.role, turn.text, tuple(c.id for c in turn.tool_calls)
+def read_sessions(root: Path) -> list[tuple]:
+    """(id, turns, [(step time, tokens)], {tool call id: tokens}, [compaction times]) per session.
 
-
-def read_usage(path: Path, seen: set[str]):
-    """Per session: [(step time, tokens)], {tool call id: tokens}, [compaction times].
-
-    Skips the steps in ``seen``, which an earlier session's file already had, and adds its own."""
-    steps, per_call, compactions = {}, {}, []
-    for line in open(path, encoding="utf-8"):
-        try:
-            entry = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        ts = parse_timestamp(entry.get("timestamp"))
-        if entry.get("subtype") == "compact_boundary" and ts:
-            compactions.append(ts)
-        message = entry.get("message")
-        if entry.get("isSidechain") or not isinstance(message, dict) or not ts:
-            continue
-        if message.get("role") != "assistant":
-            continue
-        usage = message.get("usage") or {}
-        tokens = sum(
-            usage.get(key) or 0
-            for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
-        ) + (usage.get("output_tokens") or 0)
-        key = message.get("id") or entry.get("uuid")
-        if key in seen:
-            continue
-        steps.setdefault(key, (ts, tokens, []))
-        content = message.get("content")
-        for block in content if isinstance(content, list) else []:
-            if isinstance(block, dict) and block.get("type") == "tool_use":
-                steps[key][2].append(block.get("id"))
-    seen.update(steps)
-    for ts, tokens, ids in steps.values():
-        for call_id in ids:
-            per_call[call_id] = tokens // len(ids)  # a step that made several calls splits its cost
-    return sorted((ts, tokens) for ts, tokens, _ in steps.values()), per_call, sorted(compactions)
+    A copied message keeps its uuid and the id of the session it came from.
+    """
+    turns, steps, compactions = defaultdict(list), defaultdict(dict), defaultdict(list)
+    seen = set()
+    for path in claude_code.find_sessions(root):
+        for line in open(path, encoding="utf-8"):
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            uuid, session_id = entry.get("uuid"), entry.get("sessionId") or path.stem
+            if uuid in seen:
+                continue
+            if uuid:
+                seen.add(uuid)
+            turn = claude_code.parse_entry(entry)
+            if turn:
+                turns[session_id].append(turn)
+            ts = parse_timestamp(entry.get("timestamp"))
+            if entry.get("subtype") == "compact_boundary" and ts:
+                compactions[session_id].append(ts)
+            message = entry.get("message")
+            if entry.get("isSidechain") or not isinstance(message, dict) or not ts:
+                continue
+            if message.get("role") != "assistant":
+                continue
+            usage = message.get("usage") or {}
+            tokens = sum(
+                usage.get(key) or 0
+                for key in (
+                    "input_tokens",
+                    "cache_creation_input_tokens",
+                    "cache_read_input_tokens",
+                    "output_tokens",
+                )
+            )
+            step = steps[session_id].setdefault(message.get("id") or uuid, (ts, tokens, []))
+            content = message.get("content")
+            for block in content if isinstance(content, list) else []:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    step[2].append(block.get("id"))
+    sessions = []
+    for session_id, own in turns.items():
+        taken = steps[session_id].values()
+        # a step that made several calls splits its cost
+        per_call = {call: tokens // len(calls) for _, tokens, calls in taken for call in calls}
+        usage = sorted((ts, tokens) for ts, tokens, _ in taken)
+        own.sort(key=lambda turn: turn.timestamp)
+        sessions.append((session_id, own, usage, per_call, sorted(compactions[session_id])))
+    return sorted(sessions, key=lambda s: s[1][0].timestamp)
 
 
 def replay(root: Path, k: int = SHOWN, record_every: int = RECORD_EVERY) -> dict:
-    files = [(path, claude_code.read_session(path)) for path in claude_code.find_sessions(root)]
-    # Oldest ending first: the original of a copied message is in the session that stopped first.
-    files = sorted((f for f in files if f[1]), key=lambda f: f[1][-1].timestamp)
-    sessions, seen_turns, seen_steps = [], set(), set()
-    for path, turns in files:
-        new = [t for t in turns if turn_key(t) not in seen_turns]
-        seen_turns.update(turn_key(t) for t in new)
-        if new:
-            sessions.append((path, new, *read_usage(path, seen_steps)))
-
+    sessions = read_sessions(root)
     events = []  # (time, order, kind, payload); order puts session ends first on a tie
     episodes = []
-    for n, (path, turns, steps, per_call, compactions) in enumerate(sessions):
+    for n, (session_id, turns, *_) in enumerate(sessions):
         events.append((turns[-1].timestamp, 0, "end", n))
-        episodes.append(segment("claude-code", path.stem, turns))
+        episodes.append(segment("claude-code", session_id, turns))
         for e, episode in enumerate(episodes[n]):
             for turn in episode.turns:
                 if turn.role == "user" and turn.text.strip():
@@ -163,8 +166,7 @@ def replay(root: Path, k: int = SHOWN, record_every: int = RECORD_EVERY) -> dict
     try:
         for ts, _, kind, payload in events:
             if kind == "end":
-                path, turns = sessions[payload][:2]
-                ingest_session(memory, "claude-code", path.stem, turns)
+                ingest_session(memory, "claude-code", *sessions[payload][:2])
             elif kind == "prompt":
                 n, turn = payload
                 found = lookup(memory, turn.text, project_of(turn.cwd), k, shown_ids[n])
