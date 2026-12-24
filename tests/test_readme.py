@@ -6,6 +6,8 @@ import re
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from mimir import Mimir
 
 README = Path(__file__).resolve().parent.parent / "README.md"
@@ -34,6 +36,7 @@ def test_the_idea_snippet_matches_its_comments():
     ns["memory"].close()
 
 
+@pytest.mark.sqlite_only
 def test_the_cleaning_command_removes_replaced_text_from_the_file(tmp_path):
     db = tmp_path / "memory.db"
     memory = Mimir(str(db))
@@ -43,7 +46,10 @@ def test_the_cleaning_command_removes_replaced_text_from_the_file(tmp_path):
     assert b"zorblax" in db.read_bytes()
 
     sql = re.search(r'sqlite3 ~/.mimir/memory.db "(.+)"', README.read_text(encoding="utf-8"))[1]
+    server = Mimir(str(db))  # an agent that is still running
     connection = sqlite3.connect(db)
     connection.executescript(sql)
     connection.close()
-    assert b"zorblax" not in db.read_bytes()
+    left = db.read_bytes() + (tmp_path / "memory.db-wal").read_bytes()
+    server.close()
+    assert b"zorblax" not in left

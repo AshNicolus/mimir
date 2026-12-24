@@ -66,6 +66,19 @@ SECRETS = [
 
 OCTET = r"(?:25[0-5]|2[0-4]\d|1?\d?\d)"
 HOME = os.path.expanduser("~").rstrip("/\\")  # empty when it is the root folder
+
+
+def home_pattern(home: str) -> re.Pattern[str]:
+    """The home folder, which holds the login name, however a log writes it."""
+    drive, colon, folder = home.partition(":")
+    path = re.escape(home)
+    if colon:  # on Windows also with \\ (in JSON), as C:/Users/me or, in Git Bash, /c/Users/me
+        folder = r"[\\/]+".join(re.escape(part) for part in re.split(r"[\\/]", folder))
+        path = rf"(?:{drive}:|/{drive}){folder}"
+    dashed = re.sub(r"[^a-zA-Z0-9]", "-", home)  # Claude Code's folder names: -Users-me-app
+    return re.compile(rf"(?i)(?<!\w){path}(?![\w-])|(?<=[\\/]){dashed}(?!\w)")
+
+
 # Personal and internal details, masked for the same reason. One marker per kind, so the
 # text still reads and the same failure on two hosts looks the same.
 PERSONAL = [
@@ -118,8 +131,8 @@ PERSONAL = [
         "<host>",
     ),
 ]
-if HOME:  # it holds the login name, and "~" still works as a path
-    PERSONAL.append((re.compile(rf"(?<!\w){re.escape(HOME)}(?![\w-])"), "~"))
+if HOME:
+    PERSONAL.append((home_pattern(HOME), "~"))
 
 
 def scrub(text: str) -> str:
@@ -269,10 +282,10 @@ def failed_calls(episode: Episode) -> list[Failure]:
     failures = []
     for i, turn in enumerate(episode.turns):
         for result in turn.tool_calls:
-            # pop: a result the log repeats is still one failure
-            call = calls.pop(result.id, None) if result.name == "tool_result" else None
+            call = calls.get(result.id) if result.name == "tool_result" else None
             if call is None or not result.error or call.name in SKIP_TOOLS:
                 continue
+            del calls[result.id]  # a result the log repeats is still one failure
             failures.append(
                 Failure(
                     call.name,
@@ -296,15 +309,16 @@ def failure_id(session_id: str, call_id: str) -> str:
 
 def store_failures(memory: Mimir, episode: Episode, task: str) -> int:
     """Store each distinct failed call of the episode; returns how many."""
-    seen: set[tuple[str, str]] = set()
+    kept: dict[tuple, Failure] = {}
     for f in failed_calls(episode):
-        if (f.action, f.error) in seen:
+        first = kept.setdefault((f.action, f.error, f.project), f)
+        if first is not f:
             # The same call failing the same way twice in one episode is one lesson. An
             # import that masked less may have stored it as two, so drop the old row.
+            first.fixed_by = first.fixed_by or f.fixed_by
             for session_id in {f.session_id, episode.session_id}:
                 memory.delete(failure_id(session_id, f.call_id))
-            continue
-        seen.add((f.action, f.error))
+    for f in kept.values():
         context = {"agent": episode.source, "session_id": f.session_id}
         context.update(failure_reason=f.error, kind="tool_failure")
         if f.project:
@@ -324,4 +338,4 @@ def store_failures(memory: Mimir, episode: Episode, task: str) -> int:
         )
         if f.session_id != episode.session_id:  # 0.3.0 stored the copy as a second row
             memory.delete(failure_id(episode.session_id, f.call_id))
-    return len(seen)
+    return len(kept)

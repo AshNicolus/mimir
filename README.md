@@ -443,7 +443,7 @@ match), and the file tools' in-session errors ("file has not been read yet").
 When the very next command is clearly the failed one corrected (it is similar,
 reports no error, and dropped a word the error named), its preview is kept as
 `fixed_by`. When that isn't clear, no fix is stored, and most failures have none.
-The same failure twice in one episode is stored once. Re-running replaces these rows instead of copying them: each id comes from the
+The same failure twice in one episode is stored once per project. Re-running replaces these rows instead of copying them: each id comes from the
 session and the call. Claude Code only for now; the Cursor reader doesn't read
 tool errors.
 
@@ -465,15 +465,18 @@ Email addresses become `<email>`, IP addresses `<ip>`, internal hostnames `<host
 and your home folder `~`, in the same fields. Internal means a private suffix such as
 `.internal`, `.local`, or `.corp`, or the machine name in a shell prompt or a path
 like `me@web-1:/srv`. This is best effort too: a company hostname on a public domain
-is stored as written. The `project` tag is not masked, because teammates' clones are
-matched by it. `--dry-run` shows the text as it would be stored.
+is stored as written, and so is your login name outside the home folder's path. The
+`project` tag is not masked, because teammates' clones are matched by it; outside a
+clone it is the full folder path. `--dry-run` shows the text as it would be stored.
 
 Importing again also masks the rows an earlier version stored, except where the
 session log is gone or the episode has grown since. The file itself can still hold
-the replaced text, so clean it before you hand it to someone:
+the replaced text, so clean it before you hand it to someone (with your own path if
+you set `MIMIR_DB_PATH`). `0|0|0` means it is done. If the first number is `1`, the
+store was in use, so run it again:
 
 ```bash
-sqlite3 ~/.mimir/memory.db "INSERT INTO experiences_fts(experiences_fts) VALUES('optimize'); VACUUM;"
+sqlite3 ~/.mimir/memory.db "INSERT INTO experiences_fts(experiences_fts) VALUES('optimize'); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);"
 ```
 
 `--limit N` caps how many sessions a run processes, which is handy for a first

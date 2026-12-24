@@ -339,6 +339,32 @@ def test_reimport_leaves_no_unmasked_row_of_a_copied_failure(monkeypatch):
         memory.close()
 
 
+def test_failures_that_read_the_same_keep_the_fix_of_either():
+    error = "scp: /srv/ap: No such file or directory"
+    ep = episode(
+        ("Bash", "scp app root@192.0.2.10:/srv/ap", error),
+        ("Bash", "scp app root@192.0.2.11:/srv/ap", error),
+        ("Bash", "scp app root@192.0.2.11:/srv/app", None),
+    )
+    memory = Mimir(":memory:")
+    try:
+        assert store_failures(memory, ep, "copy it") == 1
+        assert memory.recent()[0].context["fixed_by"] == "scp app root@<ip>:/srv/app"
+    finally:
+        memory.close()
+
+
+def test_the_same_failure_in_two_projects_is_stored_for_each():
+    ep = episode(*[("Bash", "make deploy", "make: *** [deploy] Error 1")] * 2)
+    ep.turns[-1].cwd = "/work/other"
+    memory = Mimir(":memory:")
+    try:
+        store_failures(memory, ep, "deploy")
+        assert {e.context["project"] for e in memory.recent()} == {"/work/app", "/work/other"}
+    finally:
+        memory.close()
+
+
 def test_a_result_logged_twice_does_not_drop_its_own_row():
     ep = episode(("Bash", "make deploy", "make: *** [deploy] Error 1"))
     ep.turns += ep.turns[1:]
