@@ -224,41 +224,7 @@ pip install "mimir-learn[postgres]"    # Postgres backend for many agents writin
 pip install "mimir-learn[all]"         # all of the above
 ```
 
-For development:
-
-```bash
-git clone https://github.com/AshNicolus/mimir.git
-cd mimir
-pip install -e ".[dev]"
-```
-
-Before committing, run `ruff format .` and `ruff check .`; CI fails if either would change or flag anything.
-
-The docs site is built from this README and the [Playbook](PLAYBOOK.md), so edit those files rather than anything under `docs/`. To preview it (needs Python 3.11 or newer):
-
-```bash
-pip install -e ".[docs]"
-zensical serve        # http://localhost:8000
-```
-
-There are two long-lived branches. `main` is where development happens: open pull requests against it. `staging` holds release candidates:
-
-```
-feature branch ──PR──► main ──PR──► staging ──GitHub Release──► PyPI
-                                      │
-                                      └─ every push publishes <version>.devN to TestPyPI
-```
-
-Cut each GitHub Release from `staging`, once the release candidate there has been tried.
-
-To try the current release candidate before it reaches PyPI:
-
-```bash
-pip install --pre --index-url https://test.pypi.org/simple/ \
-    --extra-index-url https://pypi.org/simple/ mimir-learn
-```
-
-The extra index is there because TestPyPI doesn't host Mimir's dependencies. Bump `version` in `pyproject.toml` (and the three versions in `server.json`, which a test checks) on `main` when work on a new release starts, so staging builds are numbered as pre-releases of that version.
+To work on Mimir itself, see [CONTRIBUTING.md](https://github.com/AshNicolus/mimir/blob/main/CONTRIBUTING.md): setup, tests, the docs site and how to try a release candidate.
 
 **Requirements:** Python 3.10 or newer, tested in CI on 3.10 through 3.14 on Linux, and on 3.10 and 3.14 on macOS and Windows. Supporting the older end matters for agents, which run on whatever Python their host ships, and Ubuntu 22.04 LTS, still widely deployed, ships 3.10. There are no required external services: storage is a local SQLite file, and semantic search is an optional extra.
 
