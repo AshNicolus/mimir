@@ -10,6 +10,7 @@ command fixed it, that command is kept with it.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -46,9 +47,10 @@ ERROR_CHARS = 200
 SECRETS = [
     (re.compile(r"(?i)\b(bearer|basic|token)\s+[\w.~+/=-]{8,}"), r"\1 ***"),
     (
+        # Look for the word once, then take it whole: linear on a long line.
         re.compile(
-            r"(?i)([\w-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[\w-]*"
-            r"\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|\S+)"
+            r"(?i)(?<![\w-])(?=[\w-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key))"
+            r"([\w-]+\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|\S+)"
         ),
         r"\1***",
     ),
@@ -62,9 +64,66 @@ SECRETS = [
     ),
 ]
 
+OCTET = r"(?:25[0-5]|2[0-4]\d|1?\d?\d)"
+HOME = os.path.expanduser("~").rstrip("/\\")  # empty when it is the root folder
+# Personal and internal details, masked for the same reason. One marker per kind, so the
+# text still reads and the same failure on two hosts looks the same.
+PERSONAL = [
+    (
+        # Not git remotes, $VAR@host, a decorator after "+" or an escaped newline,
+        # pkg@1.2.3-rc.x, icon@2x.png, vpn@a.service or q@k.mean().
+        re.compile(
+            r"(?<![\w.%+$-])(?<!//)(?!git@)[\w.%+-]*\w(?<!\\[nrt])(?<!\.git)@"
+            r"(?!v?\d+(?:\.\d|x\.))(?:[\w-]+\.)+(?!service\b)[a-zA-Z]{2,}"
+            r"(?!\.?[a-zA-Z]|[\d(]|:[\w./~-]+\.git\b)"
+        ),
+        "<email>",
+    ),
+    (
+        # Not loopback, netmasks or versions: v1.2.3.4, pkg==1.2.3.4, pkg-1.2.3.4, 120.0.0.0.
+        re.compile(
+            r"(?i)(?<![\w.])(?<![a-z_]-)(?<![=<>~!^]=)(?<!ersion.)(?<!ersion: )"
+            r"(?!(?:0|127|255)\.|\d+\.0\.0\.0(?!\d))"
+            rf"(?:{OCTET}\.){{3}}{OCTET}(?!\d|\.\d|-?[a-z_])"
+        ),
+        "<ip>",
+    ),
+    (
+        # IPv6 only in the blocks hosts are given, so xs[1::2], a::b and ::1 stay.
+        re.compile(
+            r"(?i)(?<![\w:])(?=[\da-f:]*::|(?:[\da-f]+:){7})"
+            r"(?:[23][\da-f]{3}|f[cd][\da-f]{2}|fe80):[\da-f:]*[\da-f]"
+        ),
+        "<ip>",
+    ),
+    (
+        # Suffixes kept for private networks. Not enums (Status.INTERNAL), attributes
+        # (p.internal), files (/etc/rc.local), Django's settings.local, or
+        # host.docker.internal, which is this machine.
+        re.compile(
+            r"(?:(?<=//)|(?<![\w./-]))"
+            r"(?!(?:self|this)\.|[\w.-]*(?:settings\.local|docker\.internal))"
+            r"(?:[a-zA-Z\d-]+\.)*[a-zA-Z\d-]{2,}"
+            r"\.(?:internal|local|intranet|corp|lan|svc)(?![\w(-]|\.\w)"
+        ),
+        "<host>",
+    ),
+    (
+        # A bare name is surely a machine only in a shell prompt or an scp target:
+        # me@box:~$, me@box:/srv, me@box dir %, [me@box dir]$.
+        re.compile(
+            r"(?<=\w@)(?!localhost\b|file:)"
+            r"(?:[\w-]+(?=:[~/])|[a-zA-Z][\w-]+(?= \S+(?: % |\][$#])))"
+        ),
+        "<host>",
+    ),
+]
+if HOME:  # it holds the login name, and "~" still works as a path
+    PERSONAL.append((re.compile(rf"(?<!\w){re.escape(HOME)}(?![\w-])"), "~"))
+
 
 def scrub(text: str) -> str:
-    for pattern, mask in SECRETS:
+    for pattern, mask in SECRETS + PERSONAL:
         text = pattern.sub(mask, text)
     return text
 
@@ -210,7 +269,8 @@ def failed_calls(episode: Episode) -> list[Failure]:
     failures = []
     for i, turn in enumerate(episode.turns):
         for result in turn.tool_calls:
-            call = calls.get(result.id) if result.name == "tool_result" else None
+            # pop: a result the log repeats is still one failure
+            call = calls.pop(result.id, None) if result.name == "tool_result" else None
             if call is None or not result.error or call.name in SKIP_TOOLS:
                 continue
             failures.append(
@@ -239,7 +299,11 @@ def store_failures(memory: Mimir, episode: Episode, task: str) -> int:
     seen: set[tuple[str, str]] = set()
     for f in failed_calls(episode):
         if (f.action, f.error) in seen:
-            continue  # the same call failing the same way twice in one episode is one lesson
+            # The same call failing the same way twice in one episode is one lesson. An
+            # import that masked less may have stored it as two, so drop the old row.
+            for session_id in {f.session_id, episode.session_id}:
+                memory.delete(failure_id(session_id, f.call_id))
+            continue
         seen.add((f.action, f.error))
         context = {"agent": episode.source, "session_id": f.session_id}
         context.update(failure_reason=f.error, kind="tool_failure")

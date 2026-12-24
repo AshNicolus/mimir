@@ -33,8 +33,10 @@ import json
 import re
 from collections import defaultdict
 from pathlib import Path
+from unittest.mock import patch
 
 from mimir import Mimir
+from mimir.ingest import failures as masking
 from mimir.ingest.cli import ingest_session
 from mimir.ingest.compress import CHARS_PER_TOKEN
 from mimir.ingest.failures import failed_calls, project_of, store_failures
@@ -142,6 +144,7 @@ def read_sessions(root: Path) -> list[tuple]:
     return sorted(sessions, key=lambda s: s[1][0].timestamp)
 
 
+@patch.object(masking, "PERSONAL", [])  # masked, two hosts would pass for one failure
 def replay(root: Path, k: int = SHOWN, record_every: int = RECORD_EVERY) -> dict:
     sessions = read_sessions(root)
     events = []  # (time, order, kind, payload); order puts session ends first on a tie

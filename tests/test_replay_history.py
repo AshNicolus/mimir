@@ -82,3 +82,17 @@ def test_replay_of_an_empty_history_is_all_zeros(tmp_path):
     result = replay(tmp_path)
     assert result["sessions"] == 0
     assert result["with_prompt_lookup"]["repeats_caught"] == 0
+
+
+def test_the_same_error_on_two_hosts_is_not_a_repeat(tmp_path):
+    project = tmp_path / "-w-app"
+    project.mkdir()
+    for day in (1, 2):
+        path = project / f"{day}.jsonl"
+        session(path, day, "deploy the app to staging", f"t{day}")
+        path.write_text(path.read_text().replace("deploy@host", f"deploy@10.0.0.{day}"))
+
+    result = replay(tmp_path)
+
+    assert result["failed_calls"] == 2
+    assert result["without_mimir"]["repeated_failures"] == 0

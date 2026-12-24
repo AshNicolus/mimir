@@ -457,9 +457,24 @@ A failed command keeps its preview and one error line, and a commit or pull
 request keeps its subject line or title. Before anything is
 written, common credential shapes (bearer tokens, `password=` or `*_KEY=` values,
 passwords in URLs, well-known key prefixes) are masked in the task, the action,
-the failed command and its fix. The masking is best effort: a credential in a shape it
+the failed command, its error line and its fix. The masking is best effort: a credential in a shape it
 doesn't know is stored as written, so treat a shared store as you would shell history. `--model` only calls the Ollama server on
 localhost; pick a model that runs locally.
+
+Email addresses become `<email>`, IP addresses `<ip>`, internal hostnames `<host>`,
+and your home folder `~`, in the same fields. Internal means a private suffix such as
+`.internal`, `.local`, or `.corp`, or the machine name in a shell prompt or a path
+like `me@web-1:/srv`. This is best effort too: a company hostname on a public domain
+is stored as written. The `project` tag is not masked, because teammates' clones are
+matched by it. `--dry-run` shows the text as it would be stored.
+
+Importing again also masks the rows an earlier version stored, except where the
+session log is gone or the episode has grown since. The file itself can still hold
+the replaced text, so clean it before you hand it to someone:
+
+```bash
+sqlite3 ~/.mimir/memory.db "INSERT INTO experiences_fts(experiences_fts) VALUES('optimize'); VACUUM;"
+```
 
 `--limit N` caps how many sessions a run processes, which is handy for a first
 trial. Codex support is planned for 0.3.1, once its log format is confirmed

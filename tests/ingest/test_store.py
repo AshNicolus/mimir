@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 
 from mimir import Outcome
+from mimir.ingest import failures
 from mimir.ingest.models import Bucketed, Episode, Turn
 from mimir.ingest.store import episode_to_messages, store_episode
 
@@ -73,6 +74,23 @@ def test_credentials_in_the_task_and_action_are_masked_before_storing(memory):
     exp = store_episode(memory, episode(), bucketed, "heuristic")
     assert key not in exp.task and key not in exp.action
     assert "OPENAI_API_KEY=***" in exp.task
+
+
+def test_reimport_masks_an_old_row_in_place(memory, monkeypatch):
+    bucketed = Bucketed(
+        category="fix",
+        task="alice@example.com cannot reach api.internal",
+        action="opened 10.0.0.5",
+        outcome=Outcome.SUCCESS,
+    )
+    with monkeypatch.context() as older_version:
+        older_version.setattr(failures, "PERSONAL", [])
+        old = store_episode(memory, episode(), bucketed, "heuristic")
+    assert old.task == bucketed.task
+    exp = store_episode(memory, episode(), bucketed, "heuristic")
+    assert exp.id == old.id and memory.count() == 1
+    assert memory.get(old.id).task == "<email> cannot reach <host>"
+    assert memory.get(old.id).action == "opened <ip>"
 
 
 def test_episode_is_dated_when_the_work_happened_not_when_ingested(memory):

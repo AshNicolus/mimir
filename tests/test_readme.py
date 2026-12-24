@@ -3,7 +3,10 @@
 import contextlib
 import io
 import re
+import sqlite3
 from pathlib import Path
+
+from mimir import Mimir
 
 README = Path(__file__).resolve().parent.parent / "README.md"
 
@@ -29,3 +32,18 @@ def test_the_idea_snippet_matches_its_comments():
     assert ns["rec"].recommended_action == action
     assert round(ns["rec"].confidence, 2) == confidence
     ns["memory"].close()
+
+
+def test_the_cleaning_command_removes_replaced_text_from_the_file(tmp_path):
+    db = tmp_path / "memory.db"
+    memory = Mimir(str(db))
+    old = memory.record("zorblax cannot log in", "reset it", outcome="success")
+    memory.write(old.model_copy(update={"task": "someone cannot log in"}))
+    memory.close()
+    assert b"zorblax" in db.read_bytes()
+
+    sql = re.search(r'sqlite3 ~/.mimir/memory.db "(.+)"', README.read_text(encoding="utf-8"))[1]
+    connection = sqlite3.connect(db)
+    connection.executescript(sql)
+    connection.close()
+    assert b"zorblax" not in db.read_bytes()

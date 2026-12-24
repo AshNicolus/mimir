@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from mimir import Mimir
+from mimir.ingest import failures
 from mimir.ingest.failures import error_line, failed_calls, scrub, store_failures
 from mimir.ingest.cli import ingest_session
 from mimir.ingest.models import Episode, ToolCall, Turn
@@ -289,6 +290,64 @@ def test_failures_recorded_in_a_clone_are_tagged_with_its_remote(tmp_path):
     repo = clone(tmp_path / "app", "git@github.com:Org/app.git")
     ep = episode(("Bash", "make deploy", "make: *** [deploy] Error 1"), cwd=str(repo))
     assert failed_calls(ep)[0].project == "github.com/Org/app"
+
+
+def test_project_keeps_an_internal_git_host(tmp_path):
+    repo = clone(tmp_path / "app", "git@git.corp:Org/app.git")
+    ep = episode(("Bash", "make deploy", "make: *** [deploy] Error 1"), cwd=str(repo))
+    assert failed_calls(ep)[0].project == "git.corp/Org/app"  # clones are matched by it
+
+
+def test_reimport_leaves_no_unmasked_row_behind(monkeypatch):
+    # Two hosts read as one failure once masked, so the second call's old row must go too.
+    error = "ssh: connect to host 192.0.2.10: Connection refused"
+    ep = episode(
+        ("Bash", "ssh root@192.0.2.10 uptime", error),
+        ("Bash", "ssh root@192.0.2.11 uptime", error),
+    )
+    memory = Mimir(":memory:")
+    try:
+        with monkeypatch.context() as older_version:
+            older_version.setattr(failures, "PERSONAL", [])
+            assert store_failures(memory, ep, "restart 192.0.2.10") == 2
+        first = failures.failure_id("s1", "c0")
+        assert store_failures(memory, ep, "restart 192.0.2.10") == 1
+        [exp] = memory.recent()
+        assert exp.id == first
+        assert exp.task == "restart <ip>"
+        assert exp.action == "Bash: ssh root@<ip> uptime"
+        assert exp.context["failure_reason"] == "ssh: connect to host <ip>: Connection refused"
+    finally:
+        memory.close()
+
+
+def test_reimport_leaves_no_unmasked_row_of_a_copied_failure(monkeypatch):
+    # The resumed session "s1" copied both calls from "first", whose own log is gone.
+    ep = episode(
+        ("Bash", "ssh root@192.0.2.10 uptime", "ssh: Connection refused"),
+        ("Bash", "ssh root@192.0.2.11 uptime", "ssh: Connection refused"),
+    )
+    ep.turns = [replace(t, session_id="first") for t in ep.turns]
+    memory = Mimir(":memory:")
+    try:
+        with monkeypatch.context() as older_version:
+            older_version.setattr(failures, "PERSONAL", [])
+            assert store_failures(memory, ep, "restart it") == 2
+        store_failures(memory, ep, "restart it")
+        assert [e.action for e in memory.recent()] == ["Bash: ssh root@<ip> uptime"]
+    finally:
+        memory.close()
+
+
+def test_a_result_logged_twice_does_not_drop_its_own_row():
+    ep = episode(("Bash", "make deploy", "make: *** [deploy] Error 1"))
+    ep.turns += ep.turns[1:]
+    memory = Mimir(":memory:")
+    try:
+        store_failures(memory, ep, "deploy")
+        assert memory.count() == 1
+    finally:
+        memory.close()
 
 
 def test_store_failures_masks_credentials_in_the_task():
