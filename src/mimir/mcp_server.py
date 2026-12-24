@@ -245,9 +245,10 @@ def build_server(tools: MimirTools, name: str = "mimir"):
     server = Server(
         name=name,
         instructions=(
-            "Memory of past attempts, shared across sessions and tools. When a command "
-            "fails or a task looks familiar, call recall_experiences once with that command "
-            "or task before trying again. When you finish, record what you did and how it went."
+            "Memory of past attempts, shared across sessions and tools. When a command fails, "
+            "call recall_experiences with it in the same step as your next command: a step of "
+            "its own costs far more than the call. When a fix took several tries to find, "
+            "record it once it works. Don't record routine work."
         ),
     )
     read_only = ToolAnnotations(read_only_hint=True)
@@ -280,7 +281,11 @@ def build_server(tools: MimirTools, name: str = "mimir"):
         call(tools.record_failure, task, action, reason, context)
         return "Recorded as failure."
 
-    @server.tool(annotations=read_only, structured_output=False)
+    # Claude Code hides MCP tools until the agent searches for them, which costs a step.
+    # This one is needed right after a failure, so ask for it to be loaded from the start.
+    always_load = {"anthropic/alwaysLoad": True}
+
+    @server.tool(annotations=read_only, structured_output=False, meta=always_load)
     def recall_experiences(query: str, k: int = 3, outcome: str | None = None) -> str:
         """Find past attempts by task or command, best match first.
 
