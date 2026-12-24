@@ -433,6 +433,9 @@ repo is named by its git remote (`github.com/your-org/your-repo`), read from
 subfolder gets the same tag on a shared store. Outside a clone, `project` is the
 folder path. Skipped: non-zero exits that print no error (a `grep` with no
 match), and the file tools' in-session errors ("file has not been read yet").
+When the very next command is clearly the failed one corrected (it is similar,
+reports no error, and dropped a word the error named), its preview is kept as
+`fixed_by`. When that isn't clear, no fix is stored, and most failures have none.
 The same failure twice in one episode is stored once. Re-running replaces these rows instead of copying them: each id comes from the
 session and the call. Claude Code only for now; the Cursor reader doesn't read
 tool errors.
@@ -446,7 +449,7 @@ previews at read time, so full file contents and command output are never stored
 A failed command keeps its preview and one error line. Before anything is
 written, common credential shapes (bearer tokens, `password=` or `*_KEY=` values,
 passwords in URLs, well-known key prefixes) are masked in the task, the action,
-and the failed command. The masking is best effort: a credential in a shape it
+the failed command and its fix. The masking is best effort: a credential in a shape it
 doesn't know is stored as written, so treat a shared store as you would shell history. `--model` only calls the Ollama server on
 localhost; pick a model that runs locally.
 

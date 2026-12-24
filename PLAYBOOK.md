@@ -898,7 +898,8 @@ each episode as `feature`, `fix`, `refactor`, or `other`, and stores one
 experience per episode. From Claude Code history it also stores each distinct
 failed tool call (the same command and error twice in one episode is one row)
 as its own `failure` row, with `failure_reason`, `project` (the
-repo's git remote), and `kind: "tool_failure"` in its context, and masks
+repo's git remote), `fixed_by` (the next command, if it is clearly the failed
+one corrected), and `kind: "tool_failure"` in its context, and masks
 common credential shapes before writing. It writes to the same default path as the MCP server
 (`~/.mimir/memory.db`, or `MIMIR_DB_PATH`). An MCP-connected agent sees the
 backfilled episodes immediately. Re-running is safe: the transcript-derived id
