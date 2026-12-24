@@ -26,3 +26,13 @@ def test_server_json_matches_package():
     assert f"<!-- mcp-name: {server['name']} -->" in (ROOT / "README.md").read_text(
         encoding="utf-8"
     )
+
+
+@pytest.mark.parametrize(("name", "cap"), [("mcp", "<3"), ("sqlite-vec", "<0.2")])
+def test_every_extra_keeps_the_cap(name, cap):
+    """Installers take the newest version allowed, so without the cap a breaking
+    release reaches every new install the day it ships."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    extras = project["optional-dependencies"].values()
+    named = [req for extra in extras for req in extra if req.startswith(name)]
+    assert named and all(req.endswith(cap) for req in named)
