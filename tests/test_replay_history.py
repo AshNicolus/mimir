@@ -31,6 +31,8 @@ def session(path, day, prompt, call_id):
         },
         {"timestamp": at(2), "cwd": "/w/app", "message": {"role": "user", "content": [result]}},
     ]
+    for i, line in enumerate(lines):
+        line.update(uuid=f"{call_id}-{i}", sessionId=path.stem)
     path.write_text("\n".join(json.dumps(line) for line in lines))
 
 
@@ -49,6 +51,31 @@ def test_replay_counts_the_repeat_and_catches_it_from_the_earlier_session(tmp_pa
     caught = result["with_prompt_lookup"]
     assert caught["repeats_caught"] == 1
     assert caught["tokens_saved"] == 1050
+
+
+def test_copied_messages_count_once_for_the_session_they_came_from(tmp_path):
+    project = tmp_path / "-w-app"
+    project.mkdir()
+    session(project / "b.jsonl", 1, "deploy the app to staging", "t1")
+    # Two forks of b that sort before it: one went on, one holds nothing but the copies.
+    session(project / "a.jsonl", 2, "deploy the app to staging again", "t2")
+    copied = (project / "b.jsonl").read_text()
+    (project / "a.jsonl").write_text(copied + "\n" + (project / "a.jsonl").read_text())
+    (project / "0.jsonl").write_text(copied)
+    # b itself went on too, and hit the failure again.
+    session(project / "later.jsonl", 3, "one more deploy", "t3")
+    later = (project / "later.jsonl").read_text().replace('"later"', '"b"')
+    (project / "later.jsonl").unlink()
+    (project / "b.jsonl").write_text(copied + "\n" + later)
+
+    result = replay(tmp_path)
+
+    assert result["sessions"] == 2
+    assert result["agent_steps"] == 3
+    assert result["tokens"] == 3150
+    assert result["failed_calls"] == 3
+    assert result["without_mimir"]["repeated_failures"] == 2
+    assert result["without_mimir"]["first_failed_in_an_earlier_session"] == 1  # a, not b
 
 
 def test_replay_of_an_empty_history_is_all_zeros(tmp_path):

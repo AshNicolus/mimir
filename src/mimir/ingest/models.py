@@ -36,6 +36,7 @@ class Turn:
     tool_calls: list[ToolCall] = field(default_factory=list)
     cwd: str | None = None  # the project directory the agent was working in
     human: bool = True  # False when the harness, not the person, wrote a user turn
+    session_id: str | None = None  # where it was first logged: a resumed session holds copies
 
 
 @dataclass
