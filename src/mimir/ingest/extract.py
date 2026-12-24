@@ -13,11 +13,17 @@ import json
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
+from collections import Counter
 from collections.abc import Callable
+from http.client import HTTPException
 
 from .clean import clean
 from .compress import compress
 from .models import Bucketed, DEFAULT_CATEGORIES, Episode
+
+
+# Prompts hold session text, so skip any http_proxy and go straight to the host.
+DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class Extractor(ABC):
@@ -42,6 +48,8 @@ class OllamaExtractor(Extractor):
 
     Never raises: a network error, timeout, or unparseable reply all abstain
     (return None), so the caller can fall back to the heuristic bucketer.
+    ``abstained`` counts the reasons. Once a connection fails, it abstains
+    without trying again, so make a new one for each run.
     """
 
     name = "ollama"
@@ -59,15 +67,29 @@ class OllamaExtractor(Extractor):
         self.timeout = timeout
         self.categories = categories
         self.budget_tokens = budget_tokens
+        self.abstained: Counter[str] = Counter()
 
     def extract(self, episode: Episode) -> Bucketed | None:
+        unreachable = f"could not reach Ollama at {self.host}"
+        if unreachable in self.abstained:  # an unreachable host can cost the full timeout each try
+            self.abstained[unreachable] += 1
+            return None
         compact = compress(clean(episode), budget_tokens=self.budget_tokens)
         prompt = build_prompt(compact, self.categories)
+        bucketed, reason = None, "unusable reply"
         try:
-            raw = self.call_ollama(prompt)
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
-            return None
-        return parse_response(raw, self.categories)
+            bucketed = parse_response(self.call_ollama(prompt), self.categories)
+        except urllib.error.HTTPError as exc:
+            reason = f"Ollama answered {exc.code}: {error_text(exc)}"
+        except urllib.error.URLError:  # urllib wraps a failed connection, but not a slow reply
+            reason = unreachable
+        except TimeoutError:
+            reason = f"no reply within {self.timeout:g}s"
+        except (OSError, ValueError, HTTPException):
+            pass  # cut short, or not JSON
+        if bucketed is None:
+            self.abstained[reason] += 1
+        return bucketed
 
     def call_ollama(self, prompt: str) -> str:
         body = json.dumps(
@@ -76,9 +98,17 @@ class OllamaExtractor(Extractor):
         request = urllib.request.Request(
             f"{self.host}/api/generate", data=body, headers={"Content-Type": "application/json"}
         )
-        with urllib.request.urlopen(request, timeout=self.timeout) as response:
+        with DIRECT.open(request, timeout=self.timeout) as response:
             payload = json.loads(response.read().decode("utf-8"))
         return payload.get("response", "")
+
+
+def error_text(reply: urllib.error.HTTPError) -> str:
+    """Ollama's own words, such as "model 'x' not found", or the plain HTTP reason."""
+    try:
+        return json.loads(reply.read())["error"]
+    except (OSError, ValueError, KeyError, TypeError, HTTPException):
+        return reply.reason
 
 
 def build_prompt(episode: Episode, categories: tuple[str, ...]) -> str:

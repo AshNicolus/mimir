@@ -59,12 +59,15 @@ def heuristic_bucket(episode: Episode, earlier_ask: str = "") -> Bucketed:
 
 
 def summarize_action(episode: Episode, task: str) -> str:
-    """What the agent said it did, so the action is specific to this episode.
+    """What was done, so the action is specific to this episode: the pull requests
+    and commits that went through, then what the agent said it did.
 
     Mimir's recommend() pools evidence by action text across all tasks, so any
     constant action ("used tools: Bash") collects every episode's wins and
-    dominates. Prefers the assistant's last words before the user's final
-    turn: what follows "thanks, works now" is usually a pleasantry.
+    dominates. The reply stays behind the commits for the same reason: a bare
+    "minor fixes" would pool, and a commit can be a side job. Prefers the
+    assistant's last words before the user's final turn: what follows "thanks,
+    works now" is usually a pleasantry.
     """
     turns = episode.turns
     said = [(i, t.text) for i, t in enumerate(turns) if t.role == "assistant" and t.text.strip()]
@@ -73,13 +76,32 @@ def summarize_action(episode: Episode, task: str) -> str:
     )
     before = [text for i, text in said if i < last_user]
     chosen = (before or [text for _, text in said] or [""])[-1]
-    summary = " ".join(chosen.split())[:ACTION_CHARS]
-    if summary:
-        return summary
-    # No assistant text at all: scope the tool list to the task so it can't pool.
+    done = "; ".join(committed(episode))
+    if chosen:
+        summary = f"{done}. {chosen}" if done else chosen
+        return " ".join(summary.split())[:ACTION_CHARS]
+    # No assistant text at all: scope what is left to the task so it can't pool.
     tools_used = sorted({c.name for t in turns for c in t.tool_calls} - {"tool_result"})
-    done = f"used tools: {', '.join(tools_used)}" if tools_used else "discussion only"
-    return f"{done} (for: {task[:80]})"
+    done = done or (f"used tools: {', '.join(tools_used)}" if tools_used else "discussion only")
+    return f"{done[:ACTION_CHARS]} (for: {task[:80]})"
+
+
+def committed(episode: Episode) -> list[str]:
+    """The pull requests, then the commits, that went through, by title and subject.
+
+    An amend adds its new subject instead of replacing one: the commit it rewrote
+    may be a merge, or one from before this episode, that the log never named.
+    """
+    calls = [c for t in episode.turns for c in t.tool_calls]
+    written = {c.id: c.subjects for c in calls if c.subjects}
+    found = [
+        pair
+        for result in calls
+        if result.name == "tool_result" and result.signal in (None, "passed")
+        for pair in written.get(result.id, [])
+    ]
+    found.sort(key=lambda pair: pair[0] != "pr")  # a title sums up the commits under it
+    return list(dict.fromkeys(subject for _, subject in found))
 
 
 def infer_outcome(episode: Episode) -> Outcome:

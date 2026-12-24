@@ -758,6 +758,8 @@ calling them:
   attempt, with long text cut. A single attempt comes back whole, so `k=1` shows
   the rest.
 - `k` is capped at 10, so a runaway request cannot flood the client's context.
+- `recall_experiences` asks Claude Code to load it from the start. Claude Code hides
+  MCP tools until the agent searches for them, and that search costs a step.
 - A rejected argument says what to send instead ("score must be between 0 and 1"),
   rather than surfacing a validation error written for library authors.
 - A record whose score contradicts its outcome still lands, but the reply says so.
@@ -898,7 +900,8 @@ each episode as `feature`, `fix`, `refactor`, or `other`, and stores one
 experience per episode. From Claude Code history it also stores each distinct
 failed tool call (the same command and error twice in one episode is one row)
 as its own `failure` row, with `failure_reason`, `project` (the
-repo's git remote), and `kind: "tool_failure"` in its context, and masks
+repo's git remote), `fixed_by` (the next command, if it is clearly the failed
+one corrected), and `kind: "tool_failure"` in its context, and masks
 common credential shapes before writing. It writes to the same default path as the MCP server
 (`~/.mimir/memory.db`, or `MIMIR_DB_PATH`). An MCP-connected agent sees the
 backfilled episodes immediately. Re-running is safe: the transcript-derived id
@@ -914,8 +917,8 @@ memory.recall("flaky deploy", context={"category": "fix"})
 ```
 
 Each row's context records the source tool under `agent` (`claude-code` or
-`cursor`). It also records `session_id`, `category`, and the run's classifier
-as `distiller` (`heuristic`, or `ollama` for a `--model` run). Treat the outcome
+`cursor`). It also records `session_id`, `category`, and what classified the episode
+as `distiller` (`ollama` when the model did, otherwise `heuristic`). Treat the outcome
 as weaker evidence than a live `record` call. It is read from the last signal in
 the episode: a test run's result, a `git push` or `gh pr merge` that went
 through (both from Claude Code logs only), or the user's reaction ("works now"

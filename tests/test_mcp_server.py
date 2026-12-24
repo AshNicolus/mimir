@@ -98,25 +98,30 @@ def test_each_attempt_is_one_line_with_what_an_agent_can_use():
     failed = attempt(
         outcome="failure",
         action="raise the\n  thread count",
-        context={**imported, "failure_reason": "thrashing", "project": "github.com/acme/api"},
+        context={
+            **imported,
+            "failure_reason": "thrashing",
+            "project": "github.com/acme/api",
+            "fixed_by": "raise the\n  pool size",
+        },
     )
     # The caller's own tags show, even ones that share a name with an imported row's.
     tagged = attempt(context={"source": "billing.csv", "repo": "api"})
     assert attempts_to_text([attempt(), failed, tagged]).splitlines() == [
         "success 2026-12-20: add a cache | task: fix api latency",
         "failure 2026-12-20: raise the thread count | reason: thrashing"
-        " | task: fix api latency | project=github.com/acme/api",
+        " | fixed by: raise the pool size | task: fix api latency | project=github.com/acme/api",
         "success 2026-12-20: add a cache | task: fix api latency | source=billing.csv, repo=api",
     ]
 
 
 def test_long_text_is_cut_unless_the_attempt_is_alone():
-    context = {"failure_reason": "r" * 5000, "repo": "x" * 5000}
+    context = {"failure_reason": "r" * 5000, "fixed_by": "f" * 5000, "repo": "x" * 5000}
     long = attempt(task="t" * 5000, action="a" * 5000, context=context)
     lines = attempts_to_text([long, long]).splitlines()
-    assert len(lines) == 2 and all(len(line) < 620 for line in lines)
+    assert len(lines) == 2 and all(len(line) < 833 for line in lines)
     whole = attempts_to_text([long])
-    assert all(char * 5000 in whole for char in "tarx")
+    assert all(char * 5000 in whole for char in "tarfx")
     assert "if x:\\n    y()" in attempts_to_text([attempt(action="if x:\n    y()")])
 
 
@@ -249,6 +254,13 @@ def test_the_tool_list_stays_cheap(server):
     # 4 characters per token, this holds it under 550 tokens.
     given = [(t.name, t.description, t.input_schema) for t in listed(server)]
     assert len(server.instructions) + len(json.dumps(given)) < 2200
+
+
+def test_only_the_lookup_asks_to_be_loaded_from_the_start(server):
+    # Claude Code hides MCP tools until the agent searches for them, and that search
+    # costs a step. Always loading the others would cost every session for nothing.
+    always = {t.name for t in listed(server) if (t.meta or {}).get("anthropic/alwaysLoad")}
+    assert always == {"recall_experiences"}
 
 
 def reply(server, name, **args):

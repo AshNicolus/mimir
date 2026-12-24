@@ -28,7 +28,7 @@ READERS = {
 }
 
 
-def build_extractor(model: str | None) -> Extractor | None:
+def build_extractor(model: str | None) -> OllamaExtractor | None:
     return OllamaExtractor(model=model) if model else None
 
 
@@ -41,11 +41,11 @@ def ingest_session(
 ) -> tuple[int, int, int]:
     """Store one session's episodes and failed calls; returns (classified,
     skipped, failures). With no memory it prints what it would store."""
-    extractor_name = extractor.name if extractor else "heuristic"
     classified = skipped = failures = 0
     ask = ""
     for episode in segment(source, session_id, turns):
         bucketed = extractor.extract(episode) if extractor else None
+        classifier = extractor.name if bucketed else "heuristic"
         if bucketed is None:
             bucketed = heuristic_bucket(episode, earlier_ask=ask)
         ask = (asks(episode) or [ask])[-1]
@@ -53,9 +53,11 @@ def ingest_session(
             print(f"[{bucketed.category}] {bucketed.task} -> {bucketed.action}")
             for f in failed_calls(episode):
                 print(f"  failed: {f.action} -> {f.error}")
+                if f.fixed_by:
+                    print(f"  fixed by: {f.fixed_by}")
             classified += 1
             continue
-        exp = store_episode(memory, episode, bucketed, extractor_name)
+        exp = store_episode(memory, episode, bucketed, classifier)
         classified += 1 if exp is not None else 0
         skipped += 1 if exp is None else 0
         failures += store_failures(memory, episode, bucketed.task)
@@ -83,11 +85,18 @@ def run(args: argparse.Namespace) -> None:
         print(f"{classified} episodes classified, nothing written (dry run)", file=sys.stderr)
     else:
         # The count delta can be smaller than what was stored: re-ingesting a
-        # session replaces its earlier rows rather than adding new ones.
+        # session replaces its earlier rows, and can remove ones stored twice.
         added = after - before
+        rows = f"{added} new rows" if added >= 0 else f"{-added} fewer rows"
         print(
-            f"{classified} classified, {failures} failed calls, {added} new rows, "
-            f"{skipped} skipped",
+            f"{classified} classified, {failures} failed calls, {rows}, {skipped} skipped",
+            file=sys.stderr,
+        )
+    if extractor and extractor.abstained:
+        reasons = ", ".join(f"{why} ({n})" for why, n in extractor.abstained.most_common())
+        print(
+            f"{extractor.abstained.total()} of {classified} episodes fell back to the heuristic: "
+            f"{reasons}",
             file=sys.stderr,
         )
 
