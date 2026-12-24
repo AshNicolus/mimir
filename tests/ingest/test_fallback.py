@@ -187,6 +187,42 @@ def test_outcome_from_what_commands_did(command, signal, expected):
     assert infer_outcome(Episode("claude-code", "s1", turns)) is expected
 
 
+def wrote(kind: str, subject: str, minute: int, signal: str | None = None) -> list[Turn]:
+    turns = ran("git commit", signal, minute)
+    turns[0].tool_calls[0].subjects = [(kind, subject)]
+    return turns
+
+
+def action_of(*turns: Turn) -> str:
+    ask = turn("user", "fix the login bug", 0)
+    return heuristic_bucket(Episode("claude-code", "s1", [ask, *turns])).action
+
+
+def test_action_opens_with_the_pull_requests_then_the_commits():
+    action = action_of(
+        *wrote("commit", "Raise the token lifetime", 1, signal="passed"),
+        *wrote("commit", "Stop login loops", 2),
+        *wrote("pr", "Stop login loops", 3),
+        turn("assistant", "Both are\n up for review.", 4),
+    )
+    assert action == "Stop login loops; Raise the token lifetime. Both are up for review."
+
+
+@pytest.mark.parametrize("signal", ["error", "failed"])
+def test_a_commit_that_failed_is_left_out(signal):
+    turns = wrote("commit", "Stop login loops", 1, signal=signal)
+    assert action_of(*turns, turn("assistant", "The hook failed.", 2)) == "The hook failed."
+    assert action_of(turns[0], turn("assistant", "Stopped.", 2)) == "Stopped."  # no result
+
+
+def test_a_generic_commit_never_stands_alone():
+    # Regression guard: recommend() would pool a bare "minor fixes" across unrelated work.
+    commit = wrote("commit", "minor fixes", 1)
+    said = action_of(*commit, turn("assistant", "Renamed the flag.", 2))
+    assert said == "minor fixes. Renamed the flag."
+    assert action_of(*commit) == "minor fixes (for: fix the login bug)"
+
+
 def test_the_last_signal_wins():
     turns = [
         turn("user", "fix the login bug", 0),

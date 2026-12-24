@@ -69,6 +69,49 @@ def test_bash_call_previews_the_command_and_keeps_its_id():
     assert (call.preview, call.id) == ("make test", "t1")
 
 
+BY = "Co-Authored-By: A Bot <bot@example.com>"
+
+
+@pytest.mark.parametrize(
+    ("command", "subjects"),
+    [
+        (f'git commit -q -m "Retry the login call\n\nWhy.\n\n{BY}"', ["Retry the login call"]),
+        ("true && " * 40 + 'git commit -m "Past the preview"', ["Past the preview"]),
+        (f'git add -A && git commit -am "Read \\`x\\`" -m "{BY}"', ["Read `x`"]),
+        (f"git commit -F - <<'EOF' && git push\nDon't retry\n\n{BY}\nEOF", ["Don't retry"]),
+        (f'git commit -m "$(cat <<\'EOF\'\nSay "hi"\n\n{BY}\nEOF\n)"', ['Say "hi"']),
+        ("git -c user.name='A B' commit -m 'Keep $HOME as is'", ["Keep $HOME as is"]),
+        (f'git commit -m "Fix the port\\n\\n{BY}"', ["Fix the port"]),
+        (f"git commit -m $'Fix the port\\n\\n{BY}'", ["Fix the port"]),
+        ('git commit --amend -m "Say it better"', ["Say it better"]),
+        ('git commit -m "One"; make && git commit -m "Two"', ["One", "Two"]),
+        # No subject in the log, and nothing else is read in its place.
+        (f'git commit -m "$MSG" -m "{BY}"', []),
+        (f'git commit -m wip -m "{BY}"', []),
+        ('git commit --amend --no-edit && python -m "tests"', []),
+        ("git commit -F msg.txt\ncat <<'EOF'\nnot a subject\nEOF", []),
+        ("git commit -F - <<< $MSG\ngit push", []),
+        # Mentioned, not run.
+        ("echo 'git commit -m \"x\"'", []),
+        ("cat > notes.md <<'EOF'\ngit commit -m \"x\"\nEOF", []),
+    ],
+)
+def test_commit_subjects_are_read_from_the_full_command(command, subjects):
+    block = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": command}}
+    [call] = parse_entry(entry("assistant", [block])).tool_calls
+    assert call.subjects == [("commit", s) for s in subjects]
+
+
+def test_a_pull_request_gives_its_title_not_its_body():
+    command = (
+        "gh pr create \\\n  --body \"$(cat <<'EOF'\n## Why\ngit commit -m 'x'\nEOF\n)\" \\\n"
+        '  --title "Add a login page" && gh pr create --fill --body "--title"'
+    )
+    block = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": command}}
+    [call] = parse_entry(entry("assistant", [block])).tool_calls
+    assert call.subjects == [("pr", "Add a login page")]
+
+
 def test_failed_tool_result_carries_its_error_line_and_the_cwd():
     output = 'Traceback (most recent call last):\n  File "x.py"\n' + "x" * 300 + "\nKeyError: 'gpu'"
     block = {"type": "tool_result", "tool_use_id": "t1", "is_error": True, "content": output}

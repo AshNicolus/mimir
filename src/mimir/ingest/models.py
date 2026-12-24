@@ -24,6 +24,8 @@ class ToolCall:
     id: str | None = None  # pairs a tool_result with the tool call it answers
     error: str | None = None  # on a tool_result: the line saying what failed, if it failed
     signal: str | None = None  # on a tool_result: "passed"/"failed" tests, or "error"
+    # on a Bash call: ("commit" or "pr", its subject line) for each one the command writes
+    subjects: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -34,6 +36,7 @@ class Turn:
     tool_calls: list[ToolCall] = field(default_factory=list)
     cwd: str | None = None  # the project directory the agent was working in
     human: bool = True  # False when the harness, not the person, wrote a user turn
+    session_id: str | None = None  # where it was first logged: a resumed session holds copies
 
 
 @dataclass
