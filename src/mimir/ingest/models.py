@@ -24,6 +24,8 @@ class ToolCall:
     id: str | None = None  # pairs a tool_result with the tool call it answers
     error: str | None = None  # on a tool_result: the line saying what failed, if it failed
     signal: str | None = None  # on a tool_result: "passed"/"failed" tests, or "error"
+    # on a Bash call: ("commit" or "pr", its subject line) for each one the command writes
+    subjects: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass

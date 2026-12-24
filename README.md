@@ -410,7 +410,9 @@ distilled transcript. Without `--model`, a keyword heuristic classifies. The tas
 is the first message in which the user names some work: text the tool injected
 (reminders, notifications), pasted blocks, and replies like "yeah go ahead" are
 passed over, and an episode that only carries on takes the previous one's task.
-The action is what the assistant said it did, cut to 200 characters.
+The action names any pull requests and commits that went through, by title and
+subject line (Claude Code logs only), then says what the assistant said it did,
+cut to 200 characters in all.
 With `--model`, a local Ollama model writes a short task and action. If it errors,
 times out, or replies with something unusable, that episode falls back to the
 heuristic, so one bad reply never stalls a run.
@@ -449,7 +451,8 @@ memory.recall("deploy to staging", outcome="failure", context={"project": "githu
 
 **Privacy.** Nothing is sent anywhere except the store you point it at. Tool inputs and outputs are cut to 200-character
 previews at read time, so full file contents and command output are never stored.
-A failed command keeps its preview and one error line. Before anything is
+A failed command keeps its preview and one error line, and a commit or pull
+request keeps its subject line or title. Before anything is
 written, common credential shapes (bearer tokens, `password=` or `*_KEY=` values,
 passwords in URLs, well-known key prefixes) are masked in the task, the action,
 the failed command and its fix. The masking is best effort: a credential in a shape it
