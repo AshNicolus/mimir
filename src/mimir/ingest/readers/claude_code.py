@@ -112,6 +112,7 @@ def parse_entry(entry: dict) -> Turn | None:
         tool_calls=tool_calls,
         cwd=entry.get("cwd"),
         human=is_human(entry),
+        session_id=entry.get("sessionId"),
     )
 
 

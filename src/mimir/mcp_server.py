@@ -126,11 +126,14 @@ def attempts_to_text(attempts: list[dict[str, Any]]) -> str:
     for a in attempts:
         tags = dict(a["context"])
         reason = tags.pop("failure_reason", None)
+        fix = tags.pop("fixed_by", None)
         if "session_id" in tags:  # mimir-ingest wrote this row, so these are not the caller's
             tags = {k: v for k, v in tags.items() if k not in INGEST_KEYS}
         parts = [f"{a['outcome']} {a['created_at'][:10]}: {fit(a['action'], TEXT_CHARS)}"]
         if reason:
             parts.append(f"reason: {fit(str(reason), TEXT_CHARS)}")
+        if fix:
+            parts.append(f"fixed by: {fit(str(fix), TEXT_CHARS)}")
         parts.append(f"task: {fit(a['task'], TASK_CHARS)}")
         if tags:
             parts.append(fit(", ".join(f"{k}={v}" for k, v in tags.items()), TASK_CHARS))
