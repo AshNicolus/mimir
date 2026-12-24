@@ -115,6 +115,18 @@ def test_run_also_stores_failed_calls(tmp_path, monkeypatch):
         memory.close()
 
 
+def test_run_reports_fewer_rows_after_removing_a_duplicate(tmp_path, monkeypatch, capsys):
+    [turns] = failing_sessions().values()
+    db = str(tmp_path / "test.db")
+    for file_name in ("s1", "s2"):  # 0.3.0 took the id from the file, so a copy was a second row
+        monkeypatch.setitem(cli.READERS, "claude-code", lambda name=file_name: {name: turns})
+        cli.run(run_args(db))
+    for turn in turns:
+        turn.session_id = "s1"
+    cli.run(run_args(db))
+    assert "1 failed calls, 1 fewer rows" in capsys.readouterr().err
+
+
 def test_dry_run_lists_failed_calls(tmp_path, monkeypatch, capsys):
     monkeypatch.setitem(cli.READERS, "claude-code", failing_sessions)
     cli.run(run_args(str(tmp_path / "test.db"), dry_run=True))

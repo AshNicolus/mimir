@@ -22,6 +22,10 @@ from .compress import compress
 from .models import Bucketed, DEFAULT_CATEGORIES, Episode
 
 
+# Prompts hold session text, so skip any http_proxy and go straight to the host.
+DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 class Extractor(ABC):
     @abstractmethod
     def extract(self, episode: Episode) -> Bucketed | None:
@@ -94,7 +98,7 @@ class OllamaExtractor(Extractor):
         request = urllib.request.Request(
             f"{self.host}/api/generate", data=body, headers={"Content-Type": "application/json"}
         )
-        with urllib.request.urlopen(request, timeout=self.timeout) as response:
+        with DIRECT.open(request, timeout=self.timeout) as response:
             payload = json.loads(response.read().decode("utf-8"))
         return payload.get("response", "")
 

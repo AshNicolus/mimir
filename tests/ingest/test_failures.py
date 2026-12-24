@@ -1,10 +1,16 @@
 """Failed tool calls become failure experiences."""
 
+import json
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+
+import pytest
 
 from mimir import Mimir
 from mimir.ingest.failures import error_line, failed_calls, scrub, store_failures
+from mimir.ingest.cli import ingest_session
 from mimir.ingest.models import Episode, ToolCall, Turn
+from mimir.ingest.readers.claude_code import read_session
 
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
@@ -15,7 +21,8 @@ def episode(*pairs, cwd="/work/app"):
     for i, (tool, command, error) in enumerate(pairs):
         at = T0 + timedelta(seconds=2 * i + 1)
         turns.append(Turn("assistant", "", at, [ToolCall(tool, command, id=f"c{i}")]))
-        result = ToolCall("tool_result", error or "ok", id=f"c{i}", error=error)
+        signal = "error" if error else None
+        result = ToolCall("tool_result", error or "ok", id=f"c{i}", error=error, signal=signal)
         turns.append(Turn("user", "", at + timedelta(seconds=1), [result], cwd=cwd))
     return Episode("claude-code", "s1", turns)
 
@@ -76,6 +83,97 @@ def test_failed_calls_scrubs_secrets():
     assert failed_calls(ep)[0].command == "TOKEN=*** curl api"
 
 
+def fix(command, error, retry, tool="Bash", **result):
+    """The fix stored when ``retry`` runs right after the failure and is answered by ``result``."""
+    ep = episode(("Bash", command, error), (tool, retry, None))
+    answer = ep.turns[-1].tool_calls
+    answer[0] = replace(answer[0], **result)
+    return failed_calls(ep)[0].fixed_by
+
+
+NO_PYTHON = ("python run.py --all", "zsh: command not found: python", "python3 run.py --all")
+
+
+@pytest.mark.parametrize(
+    "command, error, retry",
+    [
+        NO_PYTHON,
+        # The shell expands ~ before the error names the path.
+        ("cd ~/app && git log", "cd: no such file: /Users/me/app", "cd ~/code/app && git log"),
+        # zsh takes =word for a command to look up, and names it without the first "=".
+        ("git status; echo ====; git log", "(eval):1: === not found", "git status; git log"),
+    ],
+)
+def test_the_next_command_is_the_fix_when_it_drops_what_the_error_names(command, error, retry):
+    assert fix(command, error, retry) == retry
+
+
+@pytest.mark.parametrize(
+    "command, error, retry",
+    [
+        ("cat a.txt", "cat: a.txt: No such file or directory", "cat b.txt"),  # another file
+        ("pytest -q tests/a.py", "E   assert 3 == 4", "pytest -q tests/b.py"),  # names no word
+        ("gh pr checks 41", "no checks reported on: 41", "gh pr checks 42"),  # another PR
+    ],
+)
+def test_a_similar_next_command_is_not_always_a_fix(command, error, retry):
+    assert fix(command, error, retry) is None
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"signal": "failed"},
+        {"preview": "Command running in background with ID: b1"},
+        {"preview": "zsh: command not found: python3"},  # piped, so it exits 0
+        {"id": "another call"},  # interrupted: no result of its own
+    ],
+)
+def test_a_next_command_that_did_not_clearly_work_is_no_fix(result):
+    assert fix(*NO_PYTHON, **result) is None
+
+
+def test_another_tool_is_no_fix():
+    assert fix(*NO_PYTHON, tool="mcp__shell__run") is None
+
+
+def test_only_the_next_command_can_be_the_fix():
+    command, error, retry = NO_PYTHON
+    ep = episode(("Bash", command, error), ("Bash", "git status", None), ("Bash", retry, None))
+    assert failed_calls(ep)[0].fixed_by is None
+
+
+def test_a_command_sent_before_the_error_came_back_is_no_fix():
+    command, error, retry = NO_PYTHON
+    ep = episode(("Bash", command, error), ("Bash", retry, None))
+    ask, call, failed, alongside, worked = ep.turns
+    ep.turns = [ask, call, alongside, failed, worked]
+    assert failed_calls(ep)[0].fixed_by is None
+
+
+def test_a_dry_run_shows_the_fix_under_the_failure(capsys):
+    command, error, retry = NO_PYTHON
+    ep = episode(("Bash", command, error), ("Bash", retry, None))
+    ingest_session(None, "claude-code", "s1", ep.turns)  # no store: only print
+    assert f"  failed: Bash: {command} -> {error}\n  fixed by: {retry}\n" in capsys.readouterr().out
+
+
+def test_importing_again_adds_the_masked_fix_to_the_same_row():
+    failed = ("Bash", "TOKEN=abc123secret python run.py", "zsh: command not found: python")
+    fixed = ("Bash", "TOKEN=abc123secret python3 run.py", None)
+    memory = Mimir(":memory:")
+    try:
+        store_failures(memory, episode(failed), "run the report")  # the session was still open
+        [before] = memory.recall("run the report")
+        store_failures(memory, episode(failed, fixed), "run the report")
+        [after] = memory.recall("run the report")
+        assert after.id == before.id
+        assert "fixed_by" not in before.context
+        assert after.context["fixed_by"] == "TOKEN=*** python3 run.py"
+    finally:
+        memory.close()
+
+
 def test_store_failures_writes_one_failure_row_per_distinct_failure():
     ep = episode(
         ("Bash", "ssh deploy@host ./deploy.sh", "Host key verification failed."),
@@ -100,6 +198,37 @@ def test_store_failures_replaces_rather_than_duplicates_on_reingest():
         store_failures(memory, ep, "build it")
         store_failures(memory, ep, "build it")
         assert memory.count() == 1
+    finally:
+        memory.close()
+
+
+def test_a_failure_copied_into_a_resumed_session_is_stored_once(tmp_path):
+    def entry(second, content, role="user"):
+        at = f"2026-01-01T10:00:0{second}Z"
+        return {
+            "timestamp": at,
+            "sessionId": "first",
+            "message": {"role": role, "content": content},
+        }
+
+    call = {"type": "tool_use", "id": "c1", "name": "Bash", "input": {"command": "./deploy.sh"}}
+    result = {"type": "tool_result", "tool_use_id": "c1", "is_error": True}
+    result["content"] = "Exit code 255\nHost key verification failed."
+    copied = [entry(0, "deploy it"), entry(1, [call], "assistant"), entry(2, [result])]
+    later = {**entry(3, "now check it"), "sessionId": "resumed"}
+    memory = Mimir(":memory:")
+    try:
+        for name, entries in (("first", copied), ("resumed", [*copied, later])):
+            path = tmp_path / f"{name}.jsonl"
+            path.write_text("\n".join(json.dumps(e) for e in entries))
+            turns = read_session(path)
+            if name == "resumed":  # what 0.3.0 left behind: a row under the resumed session's id
+                as_before = [replace(t, session_id=None) for t in turns]
+                store_failures(memory, Episode("claude-code", name, as_before), "deploy it")
+                assert len(memory.recall("deploy", outcome="failure")) == 2
+            ingest_session(memory, "claude-code", name, turns)
+        [failure] = memory.recall("deploy", outcome="failure")
+        assert failure.context["session_id"] == "first"
     finally:
         memory.close()
 

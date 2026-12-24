@@ -126,11 +126,14 @@ def attempts_to_text(attempts: list[dict[str, Any]]) -> str:
     for a in attempts:
         tags = dict(a["context"])
         reason = tags.pop("failure_reason", None)
+        fix = tags.pop("fixed_by", None)
         if "session_id" in tags:  # mimir-ingest wrote this row, so these are not the caller's
             tags = {k: v for k, v in tags.items() if k not in INGEST_KEYS}
         parts = [f"{a['outcome']} {a['created_at'][:10]}: {fit(a['action'], TEXT_CHARS)}"]
         if reason:
             parts.append(f"reason: {fit(str(reason), TEXT_CHARS)}")
+        if fix:
+            parts.append(f"fixed by: {fit(str(fix), TEXT_CHARS)}")
         parts.append(f"task: {fit(a['task'], TASK_CHARS)}")
         if tags:
             parts.append(fit(", ".join(f"{k}={v}" for k, v in tags.items()), TASK_CHARS))
@@ -242,9 +245,10 @@ def build_server(tools: MimirTools, name: str = "mimir"):
     server = Server(
         name=name,
         instructions=(
-            "Memory of past attempts, shared across sessions and tools. When a command "
-            "fails or a task looks familiar, call recall_experiences once with that command "
-            "or task before trying again. When you finish, record what you did and how it went."
+            "Memory of past attempts, shared across sessions and tools. When a command fails, "
+            "call recall_experiences with it in the same step as your next command: a step of "
+            "its own costs far more than the call. When a fix took several tries to find, "
+            "record it once it works. Don't record routine work."
         ),
     )
     read_only = ToolAnnotations(read_only_hint=True)
@@ -277,7 +281,11 @@ def build_server(tools: MimirTools, name: str = "mimir"):
         call(tools.record_failure, task, action, reason, context)
         return "Recorded as failure."
 
-    @server.tool(annotations=read_only, structured_output=False)
+    # Claude Code hides MCP tools until the agent searches for them, which costs a step.
+    # This one is needed right after a failure, so ask for it to be loaded from the start.
+    always_load = {"anthropic/alwaysLoad": True}
+
+    @server.tool(annotations=read_only, structured_output=False, meta=always_load)
     def recall_experiences(query: str, k: int = 3, outcome: str | None = None) -> str:
         """Find past attempts by task or command, best match first.
 

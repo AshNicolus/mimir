@@ -66,6 +66,22 @@ def test_parse_response_rejects_a_category_outside_the_requested_set():
     assert parse_response(raw, categories=("feature", "fix", "refactor", "other")) is None
 
 
+def test_ollama_is_called_directly_when_a_proxy_is_configured(monkeypatch):
+    dialed = []
+
+    def connect(address, *args, **kwargs):
+        dialed.append(address)
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr("socket.create_connection", connect)
+    monkeypatch.setattr("urllib.request._opener", None)  # urlopen keeps the proxies it saw first
+    monkeypatch.setenv("http_proxy", "http://proxy.example:3128")
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    OllamaExtractor(model="any").extract(make_episode())
+    assert dialed == [("localhost", 11434)]
+
+
 def test_ollama_extractor_abstains_when_unreachable():
     # No server is running on this port in the test environment: this must
     # abstain (return None), not raise, so the caller can fall back cleanly.

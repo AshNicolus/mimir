@@ -224,41 +224,7 @@ pip install "mimir-learn[postgres]"    # Postgres backend for many agents writin
 pip install "mimir-learn[all]"         # all of the above
 ```
 
-For development:
-
-```bash
-git clone https://github.com/AshNicolus/mimir.git
-cd mimir
-pip install -e ".[dev]"
-```
-
-Before committing, run `ruff format .` and `ruff check .`; CI fails if either would change or flag anything.
-
-The docs site is built from this README and the [Playbook](PLAYBOOK.md), so edit those files rather than anything under `docs/`. To preview it (needs Python 3.11 or newer):
-
-```bash
-pip install -e ".[docs]"
-zensical serve        # http://localhost:8000
-```
-
-There are two long-lived branches. `main` is where development happens: open pull requests against it. `staging` holds release candidates:
-
-```
-feature branch ──PR──► main ──PR──► staging ──GitHub Release──► PyPI
-                                      │
-                                      └─ every push publishes <version>.devN to TestPyPI
-```
-
-Cut each GitHub Release from `staging`, once the release candidate there has been tried.
-
-To try the current release candidate before it reaches PyPI:
-
-```bash
-pip install --pre --index-url https://test.pypi.org/simple/ \
-    --extra-index-url https://pypi.org/simple/ mimir-learn
-```
-
-The extra index is there because TestPyPI doesn't host Mimir's dependencies. Bump `version` in `pyproject.toml` (and the three versions in `server.json`, which a test checks) on `main` when work on a new release starts, so staging builds are numbered as pre-releases of that version.
+To work on Mimir itself, see [CONTRIBUTING.md](https://github.com/AshNicolus/mimir/blob/main/CONTRIBUTING.md): setup, tests, the docs site and how to try a release candidate.
 
 **Requirements:** Python 3.10 or newer, tested in CI on 3.10 through 3.14 on Linux, and on 3.10 and 3.14 on macOS and Windows. Supporting the older end matters for agents, which run on whatever Python their host ships, and Ubuntu 22.04 LTS, still widely deployed, ships 3.10. There are no required external services: storage is a local SQLite file, and semantic search is an optional extra.
 
@@ -365,13 +331,16 @@ Connecting only makes the tools available; the agent still needs to know when to
 reach for them. Put something like this in your `CLAUDE.md`, `AGENTS.md`, or
 Cursor rules:
 
-> When a command fails, or a task looks like one done before, call
-> `recall_experiences` once with that command or task before trying again.
-> After finishing, call `record_experience` with what you did and how it went, or
-> `record_failure` with the reason if it did not work.
+> When a command fails, call `recall_experiences` with that command, in the same
+> step as your next command. When a fix took several tries to find, save it with
+> `record_experience` once it works. Don't record routine work.
 
-Every lookup costs tokens too, so this asks for one when the agent is stuck, not
-before every task.
+On every step the model reads the whole conversation again, usually from a cheaper
+cache. A lookup that shares a step with other work adds only its own few hundred
+tokens; a call on its own costs one more read of everything. That is also why this
+doesn't ask for a record after every task. If you run
+[`mimir-ingest`](#backfill-memory-from-past-sessions), leave the recording out: it
+stores your tasks and failed commands from the session logs without using a step.
 
 ### What the agent gets
 
@@ -441,7 +410,9 @@ distilled transcript. Without `--model`, a keyword heuristic classifies. The tas
 is the first message in which the user names some work: text the tool injected
 (reminders, notifications), pasted blocks, and replies like "yeah go ahead" are
 passed over, and an episode that only carries on takes the previous one's task.
-The action is what the assistant said it did, cut to 200 characters.
+The action names any pull requests and commits that went through, by title and
+subject line (Claude Code logs only), then says what the assistant said it did,
+cut to 200 characters in all.
 With `--model`, a local Ollama model writes a short task and action. If it errors,
 times out, or replies with something unusable, that episode falls back to the
 heuristic, so one bad reply never stalls a run. If Ollama can't be reached, the
@@ -469,6 +440,9 @@ repo is named by its git remote (`github.com/your-org/your-repo`), read from
 subfolder gets the same tag on a shared store. Outside a clone, `project` is the
 folder path. Skipped: non-zero exits that print no error (a `grep` with no
 match), and the file tools' in-session errors ("file has not been read yet").
+When the very next command is clearly the failed one corrected (it is similar,
+reports no error, and dropped a word the error named), its preview is kept as
+`fixed_by`. When that isn't clear, no fix is stored, and most failures have none.
 The same failure twice in one episode is stored once. Re-running replaces these rows instead of copying them: each id comes from the
 session and the call. Claude Code only for now; the Cursor reader doesn't read
 tool errors.
@@ -479,10 +453,11 @@ memory.recall("deploy to staging", outcome="failure", context={"project": "githu
 
 **Privacy.** Nothing is sent anywhere except the store you point it at. Tool inputs and outputs are cut to 200-character
 previews at read time, so full file contents and command output are never stored.
-A failed command keeps its preview and one error line. Before anything is
+A failed command keeps its preview and one error line, and a commit or pull
+request keeps its subject line or title. Before anything is
 written, common credential shapes (bearer tokens, `password=` or `*_KEY=` values,
 passwords in URLs, well-known key prefixes) are masked in the task, the action,
-and the failed command. The masking is best effort: a credential in a shape it
+the failed command and its fix. The masking is best effort: a credential in a shape it
 doesn't know is stored as written, so treat a shared store as you would shell history. `--model` only calls the Ollama server on
 localhost; pick a model that runs locally.
 
