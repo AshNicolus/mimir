@@ -154,6 +154,7 @@ class Failure:
     project: str | None  # git remote (host/path), or the folder outside a clone
     call_id: str
     timestamp: datetime
+    session_id: str  # the session it happened in, also when a resumed session copied it
 
     @property
     def action(self) -> str:
@@ -179,6 +180,7 @@ def failed_calls(episode: Episode) -> list[Failure]:
                     project_of(turn.cwd),
                     result.id,
                     turn.timestamp,
+                    turn.session_id or episode.session_id,
                 )
             )
     return failures
@@ -196,13 +198,13 @@ def store_failures(memory: Mimir, episode: Episode, task: str) -> int:
         if (f.action, f.error) in seen:
             continue  # the same call failing the same way twice in one episode is one lesson
         seen.add((f.action, f.error))
-        context = {"agent": episode.source, "session_id": episode.session_id}
+        context = {"agent": episode.source, "session_id": f.session_id}
         context.update(failure_reason=f.error, kind="tool_failure")
         if f.project:
             context["project"] = f.project
         memory.write(
             Experience(
-                id=failure_id(episode.session_id, f.call_id),
+                id=failure_id(f.session_id, f.call_id),
                 task=scrub(task),
                 action=f.action,
                 outcome=Outcome.FAILURE,
@@ -211,4 +213,6 @@ def store_failures(memory: Mimir, episode: Episode, task: str) -> int:
                 created_at=f.timestamp,
             )
         )
+        if f.session_id != episode.session_id:  # 0.3.0 stored the copy as a second row
+            memory.delete(failure_id(episode.session_id, f.call_id))
     return len(seen)

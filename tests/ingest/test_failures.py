@@ -1,10 +1,14 @@
 """Failed tool calls become failure experiences."""
 
+import json
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from mimir import Mimir
 from mimir.ingest.failures import error_line, failed_calls, scrub, store_failures
+from mimir.ingest.cli import ingest_session
 from mimir.ingest.models import Episode, ToolCall, Turn
+from mimir.ingest.readers.claude_code import read_session
 
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
@@ -100,6 +104,37 @@ def test_store_failures_replaces_rather_than_duplicates_on_reingest():
         store_failures(memory, ep, "build it")
         store_failures(memory, ep, "build it")
         assert memory.count() == 1
+    finally:
+        memory.close()
+
+
+def test_a_failure_copied_into_a_resumed_session_is_stored_once(tmp_path):
+    def entry(second, content, role="user"):
+        at = f"2026-01-01T10:00:0{second}Z"
+        return {
+            "timestamp": at,
+            "sessionId": "first",
+            "message": {"role": role, "content": content},
+        }
+
+    call = {"type": "tool_use", "id": "c1", "name": "Bash", "input": {"command": "./deploy.sh"}}
+    result = {"type": "tool_result", "tool_use_id": "c1", "is_error": True}
+    result["content"] = "Exit code 255\nHost key verification failed."
+    copied = [entry(0, "deploy it"), entry(1, [call], "assistant"), entry(2, [result])]
+    later = {**entry(3, "now check it"), "sessionId": "resumed"}
+    memory = Mimir(":memory:")
+    try:
+        for name, entries in (("first", copied), ("resumed", [*copied, later])):
+            path = tmp_path / f"{name}.jsonl"
+            path.write_text("\n".join(json.dumps(e) for e in entries))
+            turns = read_session(path)
+            if name == "resumed":  # what 0.3.0 left behind: a row under the resumed session's id
+                as_before = [replace(t, session_id=None) for t in turns]
+                store_failures(memory, Episode("claude-code", name, as_before), "deploy it")
+                assert len(memory.recall("deploy", outcome="failure")) == 2
+            ingest_session(memory, "claude-code", name, turns)
+        [failure] = memory.recall("deploy", outcome="failure")
+        assert failure.context["session_id"] == "first"
     finally:
         memory.close()
 
