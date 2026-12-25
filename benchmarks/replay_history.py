@@ -144,7 +144,8 @@ def read_sessions(root: Path) -> list[tuple]:
     return sorted(sessions, key=lambda s: s[1][0].timestamp)
 
 
-@patch.object(masking, "PERSONAL", [])  # masked, two hosts would pass for one failure
+# Masked, two hosts would pass for one failure. create: 0.3.0, the release on PyPI, has no masks.
+@patch.object(masking, "PERSONAL", [], create=True)
 def replay(root: Path, k: int = SHOWN, record_every: int = RECORD_EVERY) -> dict:
     sessions = read_sessions(root)
     events = []  # (time, order, kind, payload); order puts session ends first on a tie

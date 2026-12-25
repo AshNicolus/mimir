@@ -3,6 +3,7 @@
 import json
 
 from benchmarks.replay_history import replay
+from mimir.ingest import failures
 
 
 def session(path, day, prompt, call_id):
@@ -96,3 +97,8 @@ def test_the_same_error_on_two_hosts_is_not_a_repeat(tmp_path):
 
     assert result["failed_calls"] == 2
     assert result["without_mimir"]["repeated_failures"] == 0
+
+
+def test_replay_runs_with_a_library_that_has_no_masks(tmp_path, monkeypatch):
+    monkeypatch.delattr(failures, "PERSONAL")  # as in 0.3.0, which pip still installs
+    assert replay(tmp_path)["sessions"] == 0
