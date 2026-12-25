@@ -19,10 +19,10 @@ shown lines on every later step until the session ends or is compacted. Both
 assume the agent heeds what it is shown.
 
 Events are replayed in timestamp order across all sessions, so nothing is
-known before it happened, even when sessions overlap. When a session is resumed
-or forked, Claude Code copies the old messages into the new file; each is counted
-once, for the session it came from. Prints aggregate numbers only, never session
-content, and never touches your Mimir store.
+known before it happened, even when sessions overlap. The file of a forked session
+starts with a copy of the old messages; each is counted once, for the session it
+came from. Prints aggregate numbers only, never session content, and never touches
+your Mimir store.
 """
 
 from __future__ import annotations

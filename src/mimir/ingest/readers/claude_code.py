@@ -18,7 +18,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from ..failures import error_line
+from ..failures import clip, error_line
 from ..fallback import HEREDOC, QUOTED
 from ..models import Episode, ToolCall, Turn
 from ..segment import segment
@@ -189,7 +189,7 @@ def text_of(content: object) -> str:
 def preview_of(value: object) -> str:
     text = value if isinstance(value, str) else json.dumps(value, default=str)
     text = text.strip()
-    return text[:PREVIEW_CHARS] + ("..." if len(text) > PREVIEW_CHARS else "")
+    return clip(text, PREVIEW_CHARS) + ("..." if len(text) > PREVIEW_CHARS else "")
 
 
 def parse_timestamp(value: object) -> datetime | None:

@@ -10,6 +10,7 @@ command fixed it, that command is kept with it.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -70,13 +71,16 @@ HOME = os.path.expanduser("~").rstrip("/\\")  # empty when it is the root folder
 
 def home_pattern(home: str) -> re.Pattern[str]:
     """The home folder, which holds the login name, however a log writes it."""
-    drive, colon, folder = home.partition(":")
-    path = re.escape(home)
-    if colon:  # on Windows also with \\ (in JSON), as C:/Users/me or, in Git Bash, /c/Users/me
-        folder = r"[\\/]+".join(re.escape(part) for part in re.split(r"[\\/]", folder))
-        path = rf"(?:{drive}:|/{drive}){folder}"
+    paths = set()
+    for written in (home, json.dumps(home)[1:-1]):  # in JSON, é is \u00e9
+        drive, colon, folder = written.partition(":")
+        path = re.escape(written)
+        if colon:  # on Windows also with \\ (in JSON), as C:/Users/me or, in Git Bash, /c/Users/me
+            folder = r"[\\/]+".join(re.escape(part) for part in re.split(r"[\\/]+", folder))
+            path = rf"(?:{drive}:|/{drive}){folder}"
+        paths.add(path)
     dashed = re.sub(r"[^a-zA-Z0-9]", "-", home)  # Claude Code's folder names: -Users-me-app
-    return re.compile(rf"(?i)(?<!\w){path}(?![\w-])|(?<=[\\/]){dashed}(?!\w)")
+    return re.compile(rf"(?i)(?<!\w)(?:{'|'.join(paths)})(?![\w-])|(?<=[\\/]){dashed}(?!\w)")
 
 
 # Personal and internal details, masked for the same reason. One marker per kind, so the
@@ -139,6 +143,12 @@ def scrub(text: str) -> str:
     for pattern, mask in SECRETS + PERSONAL:
         text = pattern.sub(mask, text)
     return text
+
+
+def clip(text: str, limit: int) -> str:
+    """Cut to ``limit`` characters, minus a short last word: it may be half an email address or
+    home folder, which scrub() would not know. Half of a long URL still says something."""
+    return text if len(text) <= limit else re.sub(r"\s+\S{,60}\Z", "", text[:limit])
 
 
 def normalize_remote(url: str) -> str | None:
@@ -216,7 +226,7 @@ def error_line(output: str) -> str | None:
     line = hits[0]
     if line.lower().startswith("traceback"):
         line = lines[-1]  # the exception itself
-    return line[:ERROR_CHARS]
+    return clip(line, ERROR_CHARS)
 
 
 @dataclass
@@ -264,7 +274,7 @@ def fix_after(call: ToolCall, error: str, later: list[Turn]) -> str | None:
     result = next((r for r in calls if r.name == "tool_result" and r.id == retry.id), None)
     if result is None or not worked(result):
         return None
-    old, new = set(call.preview.split()), set(retry.preview.split())
+    old, new = (set(c.preview.removesuffix("...").split()) for c in (call, retry))
     named = {last_part(w) for w in re.split(r"[\s:'\"`]+", error)}
     # zsh reads =cmd as the path of cmd, so "echo =====" fails with "==== not found".
     lost = {last_part(w).removeprefix("=") for w in old - new} & named
@@ -310,14 +320,14 @@ def failure_id(session_id: str, call_id: str) -> str:
 def store_failures(memory: Mimir, episode: Episode, task: str) -> int:
     """Store each distinct failed call of the episode; returns how many."""
     kept: dict[tuple, Failure] = {}
+    outdated = set()  # deleted last, so a write that fails loses nothing
     for f in failed_calls(episode):
         first = kept.setdefault((f.action, f.error, f.project), f)
         if first is not f:
             # The same call failing the same way twice in one episode is one lesson. An
             # import that masked less may have stored it as two, so drop the old row.
             first.fixed_by = first.fixed_by or f.fixed_by
-            for session_id in {f.session_id, episode.session_id}:
-                memory.delete(failure_id(session_id, f.call_id))
+            outdated |= {failure_id(s, f.call_id) for s in (f.session_id, episode.session_id)}
     for f in kept.values():
         context = {"agent": episode.source, "session_id": f.session_id}
         context.update(failure_reason=f.error, kind="tool_failure")
@@ -337,5 +347,7 @@ def store_failures(memory: Mimir, episode: Episode, task: str) -> int:
             )
         )
         if f.session_id != episode.session_id:  # 0.3.0 stored the copy as a second row
-            memory.delete(failure_id(episode.session_id, f.call_id))
+            outdated.add(failure_id(episode.session_id, f.call_id))
+    for row in outdated:
+        memory.delete(row)
     return len(kept)

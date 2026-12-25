@@ -101,4 +101,7 @@ def test_the_same_error_on_two_hosts_is_not_a_repeat(tmp_path):
 
 def test_replay_runs_with_a_library_that_has_no_masks(tmp_path, monkeypatch):
     monkeypatch.delattr(failures, "PERSONAL")  # as in 0.3.0, which pip still installs
-    assert replay(tmp_path)["sessions"] == 0
+    project = tmp_path / "-w-app"
+    project.mkdir()
+    session(project / "a.jsonl", 1, "deploy the app to staging", "t1")
+    assert replay(tmp_path)["failed_calls"] == 1

@@ -4,7 +4,7 @@ from time import perf_counter
 
 import pytest
 
-from mimir.ingest.failures import HOME, home_pattern, scrub
+from mimir.ingest.failures import HOME, clip, home_pattern, scrub
 
 
 @pytest.mark.parametrize(
@@ -67,6 +67,13 @@ def test_scrub_stays_fast_on_one_long_line(line):
     assert perf_counter() - start < 1  # milliseconds, unless a pattern rescans the line
 
 
+def test_clip_drops_half_a_word_unless_it_is_long():
+    assert clip("mail alice@example.com", 30) == "mail alice@example.com"
+    assert clip("mail alice@example.com", 12) == "mail"
+    url = "https://example.com/" + "a" * 100
+    assert clip(f"GET {url}", 90) == f"GET {url}"[:90]
+
+
 @pytest.mark.skipif(not HOME, reason="the home folder is the root folder")
 def test_scrub_shortens_the_home_folder():
     assert scrub(f"cd: no such file or directory: {HOME}/app") == (
@@ -84,6 +91,8 @@ def test_scrub_shortens_the_home_folder():
         (r"C:\Users\me", r"cd c:\Users\me\app", r"cd ~\app"),
         (r"C:\Users\me", r"C:\\Users\\me\\app", r"~\\app"),  # in JSON
         (r"C:\Users\me", "C:/Users/me/app /c/Users/me/app", "~/app ~/app"),  # then Git Bash
+        ("/home/josé", r"/home/josé/app /home/jos\u00e9/app", "~/app ~/app"),  # then in JSON
+        (r"C:\Users\José", r"C:\\Users\\Jos\u00e9\\app", r"~\\app"),
     ],
 )
 def test_the_home_folder_is_found_however_it_is_written(home, text, masked):

@@ -38,18 +38,18 @@ def test_the_idea_snippet_matches_its_comments():
 
 @pytest.mark.sqlite_only
 def test_the_cleaning_command_removes_replaced_text_from_the_file(tmp_path):
-    db = tmp_path / "memory.db"
+    db, wal = tmp_path / "memory.db", tmp_path / "memory.db-wal"
     memory = Mimir(str(db))
     old = memory.record("zorblax cannot log in", "reset it", outcome="success")
-    memory.write(old.model_copy(update={"task": "someone cannot log in"}))
     memory.close()
-    assert b"zorblax" in db.read_bytes()
+    memory = Mimir(str(db))  # stays open, like an agent that is still running
+    memory.write(old.model_copy(update={"task": "someone cannot log in"}))
+    assert b"zorblax" in db.read_bytes() and b"zorblax" in wal.read_bytes()
 
     sql = re.search(r'sqlite3 ~/.mimir/memory.db "(.+)"', README.read_text(encoding="utf-8"))[1]
-    server = Mimir(str(db))  # an agent that is still running
     connection = sqlite3.connect(db)
     connection.executescript(sql)
     connection.close()
-    left = db.read_bytes() + (tmp_path / "memory.db-wal").read_bytes()
-    server.close()
+    left = db.read_bytes() + wal.read_bytes()
+    memory.close()
     assert b"zorblax" not in left

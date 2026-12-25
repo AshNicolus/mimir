@@ -472,8 +472,8 @@ clone it is the full folder path. `--dry-run` shows the text as it would be stor
 Importing again also masks the rows an earlier version stored, except where the
 session log is gone or the episode has grown since. The file itself can still hold
 the replaced text, so clean it before you hand it to someone (with your own path if
-you set `MIMIR_DB_PATH`). `0|0|0` means it is done. If the first number is `1`, the
-store was in use, so run it again:
+you use `MIMIR_DB_PATH` or `--db`). `0|0|0` means it is done. If the first number is
+`1`, the store was in use, so run it again:
 
 ```bash
 sqlite3 ~/.mimir/memory.db "INSERT INTO experiences_fts(experiences_fts) VALUES('optimize'); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);"

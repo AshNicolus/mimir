@@ -115,6 +115,8 @@ def test_the_next_command_is_the_fix_when_it_drops_what_the_error_names(command,
         ("cat a.txt", "cat: a.txt: No such file or directory", "cat b.txt"),  # another file
         ("pytest -q tests/a.py", "E   assert 3 == 4", "pytest -q tests/b.py"),  # names no word
         ("gh pr checks 41", "no checks reported on: 41", "gh pr checks 42"),  # another PR
+        # The retry was cut right after "the", so it has not lost that word.
+        ("python a.py the list", "Error: denied by the rules", "python a.py the..."),
     ],
 )
 def test_a_similar_next_command_is_not_always_a_fix(command, error, retry):
@@ -354,6 +356,27 @@ def test_failures_that_read_the_same_keep_the_fix_of_either():
         memory.close()
 
 
+def test_a_failed_write_loses_no_fix(monkeypatch):
+    error = "scp: /srv/ap: No such file or directory"
+    ep = episode(
+        ("Bash", "scp app root@192.0.2.10:/srv/ap", error),
+        ("Bash", "scp app root@192.0.2.11:/srv/ap", error),
+        ("Bash", "scp app root@192.0.2.11:/srv/app", None),
+    )
+    memory = Mimir(":memory:")
+    try:
+        with monkeypatch.context() as older_version:
+            older_version.setattr(failures, "PERSONAL", [])
+            assert store_failures(memory, ep, "copy it") == 2
+        with monkeypatch.context() as full_disk:
+            full_disk.setattr(memory, "write", lambda exp: 1 / 0)
+            with pytest.raises(ZeroDivisionError):
+                store_failures(memory, ep, "copy it")
+        assert any("fixed_by" in e.context for e in memory.recent())
+    finally:
+        memory.close()
+
+
 def test_the_same_failure_in_two_projects_is_stored_for_each():
     ep = episode(*[("Bash", "make deploy", "make: *** [deploy] Error 1")] * 2)
     ep.turns[-1].cwd = "/work/other"
@@ -372,6 +395,31 @@ def test_a_result_logged_twice_does_not_drop_its_own_row():
     try:
         store_failures(memory, ep, "deploy")
         assert memory.count() == 1
+    finally:
+        memory.close()
+
+
+def test_an_address_on_the_cut_is_not_stored_in_half(tmp_path):
+    long = "x" * 185 + " alice@example.com"  # what is cut to 200 characters ends in the address
+    call = {"type": "tool_use", "id": "c1", "name": "Bash", "input": {"command": long}}
+    result = {"type": "tool_result", "tool_use_id": "c1", "is_error": True}
+    result["content"] = f"Error: {long}"
+    contents = [("user", f"fix {long}"), ("assistant", [call]), ("user", [result])]
+    contents += [("assistant", f"I fixed {long}"), ("user", "thanks")]
+    log = tmp_path / "s1.jsonl"
+    log.write_text(
+        "\n".join(
+            json.dumps({"timestamp": f"2026-01-01T10:00:0{i}Z", "message": dict(role=r, content=c)})
+            for i, (r, c) in enumerate(contents)
+        )
+    )
+    memory = Mimir(":memory:")
+    try:
+        ingest_session(memory, "claude-code", "s1", read_session(log))
+        episode_row, failure = sorted(memory.recent(), key=lambda e: "failure_reason" in e.context)
+        for text in (episode_row.task, episode_row.action, failure.task, failure.action):
+            assert "x" * 185 in text and "alice" not in text
+        assert failure.context["failure_reason"] == "Error: " + "x" * 185
     finally:
         memory.close()
 

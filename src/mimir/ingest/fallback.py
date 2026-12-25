@@ -10,6 +10,7 @@ import re
 from ..models import Outcome
 
 from .clean import NEGATIVE, POSITIVE, asks, clean
+from .failures import clip
 from .models import Bucketed, Episode
 
 FIX_WORDS = ("fix", "bug", "error", "broken", "fail", "crash", "issue")
@@ -50,7 +51,7 @@ def heuristic_bucket(episode: Episode, earlier_ask: str = "") -> Bucketed:
         category = "refactor"
 
     first_user = next((t.text for t in episode.turns if t.role == "user"), "")
-    task = (named[0] if named else earlier_ask or first_user)[:TASK_CHARS].strip()
+    task = clip(named[0] if named else earlier_ask or first_user, TASK_CHARS).strip()
     task = task or "unlabeled session"
     action = summarize_action(episode, task)
     outcome = infer_outcome(episode)
@@ -79,11 +80,11 @@ def summarize_action(episode: Episode, task: str) -> str:
     done = "; ".join(committed(episode))
     if chosen:
         summary = f"{done}. {chosen}" if done else chosen
-        return " ".join(summary.split())[:ACTION_CHARS]
+        return clip(" ".join(summary.split()), ACTION_CHARS)
     # No assistant text at all: scope what is left to the task so it can't pool.
     tools_used = sorted({c.name for t in turns for c in t.tool_calls} - {"tool_result"})
     done = done or (f"used tools: {', '.join(tools_used)}" if tools_used else "discussion only")
-    return f"{done[:ACTION_CHARS]} (for: {task[:80]})"
+    return f"{clip(done, ACTION_CHARS)} (for: {clip(task, 80)})"
 
 
 def committed(episode: Episode) -> list[str]:
