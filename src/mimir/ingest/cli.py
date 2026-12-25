@@ -14,7 +14,7 @@ from ..core import Mimir
 from ..mcp_server import default_db_path  # one store path for both CLIs
 from .clean import asks
 from .extract import Extractor, OllamaExtractor
-from .failures import failed_calls, store_failures
+from .failures import failed_calls, scrub, store_failures
 from .fallback import heuristic_bucket
 from .models import Turn
 from .readers import claude_code, cursor
@@ -50,7 +50,7 @@ def ingest_session(
             bucketed = heuristic_bucket(episode, earlier_ask=ask)
         ask = (asks(episode) or [ask])[-1]
         if memory is None:
-            print(f"[{bucketed.category}] {bucketed.task} -> {bucketed.action}")
+            print(f"[{bucketed.category}] {scrub(bucketed.task)} -> {scrub(bucketed.action)}")
             for f in failed_calls(episode):
                 print(f"  failed: {f.action} -> {f.error}")
                 if f.fixed_by:

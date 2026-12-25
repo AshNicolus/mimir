@@ -898,7 +898,7 @@ mimir-ingest report                      # counts per category and failed calls
 It splits each session into episodes at 30-minute gaps. It then classifies
 each episode as `feature`, `fix`, `refactor`, or `other`, and stores one
 experience per episode. From Claude Code history it also stores each distinct
-failed tool call (the same command and error twice in one episode is one row)
+failed tool call (the same command and error twice in one episode is one row per project)
 as its own `failure` row, with `failure_reason`, `project` (the
 repo's git remote), `fixed_by` (the next command, if it is clearly the failed
 one corrected), and `kind: "tool_failure"` in its context, and masks
@@ -906,7 +906,9 @@ common credential shapes before writing. It writes to the same default path as t
 (`~/.mimir/memory.db`, or `MIMIR_DB_PATH`). An MCP-connected agent sees the
 backfilled episodes immediately. Re-running is safe: the transcript-derived id
 updates an unchanged episode in place. An episode that has grown since the last
-run gets a new id and is stored next to the earlier copy.
+run gets a new id and is stored next to the earlier copy. Email addresses, IP
+addresses, internal hostnames, and your home folder are masked before writing too,
+best effort.
 
 Ingested rows are ordinary experiences with provenance in their context. Use
 the context to keep them apart from rows you recorded live:

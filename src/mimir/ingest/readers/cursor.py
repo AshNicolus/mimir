@@ -21,6 +21,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from ..failures import clip
 from ..models import ToolCall, Turn
 
 PREVIEW_CHARS = 200
@@ -41,7 +42,7 @@ def default_db_path() -> Path:
 def preview_of(value: object) -> str:
     text = value if isinstance(value, str) else json.dumps(value, default=str)
     text = text.strip()
-    return text[:PREVIEW_CHARS] + ("..." if len(text) > PREVIEW_CHARS else "")
+    return clip(text, PREVIEW_CHARS) + ("..." if len(text) > PREVIEW_CHARS else "")
 
 
 def epoch_ms_to_datetime(value: object) -> datetime | None:

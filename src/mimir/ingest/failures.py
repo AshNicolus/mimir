@@ -10,6 +10,8 @@ command fixed it, that command is kept with it.
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -46,9 +48,10 @@ ERROR_CHARS = 200
 SECRETS = [
     (re.compile(r"(?i)\b(bearer|basic|token)\s+[\w.~+/=-]{8,}"), r"\1 ***"),
     (
+        # Look for the word once, then take it whole: linear on a long line.
         re.compile(
-            r"(?i)([\w-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[\w-]*"
-            r"\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|\S+)"
+            r"(?i)(?<![\w-])(?=[\w-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key))"
+            r"([\w-]+\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|\S+)"
         ),
         r"\1***",
     ),
@@ -62,11 +65,90 @@ SECRETS = [
     ),
 ]
 
+OCTET = r"(?:25[0-5]|2[0-4]\d|1?\d?\d)"
+HOME = os.path.expanduser("~").rstrip("/\\")  # empty when it is the root folder
+
+
+def home_pattern(home: str) -> re.Pattern[str]:
+    """The home folder, which holds the login name, however a log writes it."""
+    paths = set()
+    for written in (home, json.dumps(home)[1:-1]):  # in JSON, é is \u00e9
+        drive, colon, folder = written.partition(":")
+        path = re.escape(written)
+        if colon:  # on Windows also with \\ (in JSON), as C:/Users/me or, in Git Bash, /c/Users/me
+            folder = r"[\\/]+".join(re.escape(part) for part in re.split(r"[\\/]+", folder))
+            path = rf"(?:{drive}:|/{drive}){folder}"
+        paths.add(path)
+    dashed = re.sub(r"[^a-zA-Z0-9]", "-", home)  # Claude Code's folder names: -Users-me-app
+    return re.compile(rf"(?i)(?<!\w)(?:{'|'.join(paths)})(?![\w-])|(?<=[\\/]){dashed}(?!\w)")
+
+
+# Personal and internal details, masked for the same reason. One marker per kind, so the
+# text still reads and the same failure on two hosts looks the same.
+PERSONAL = [
+    (
+        # Not git remotes, $VAR@host, a decorator after "+" or an escaped newline,
+        # pkg@1.2.3-rc.x, icon@2x.png, vpn@a.service or q@k.mean().
+        re.compile(
+            r"(?<![\w.%+$-])(?<!//)(?!git@)[\w.%+-]*\w(?<!\\[nrt])(?<!\.git)@"
+            r"(?!v?\d+(?:\.\d|x\.))(?:[\w-]+\.)+(?!service\b)[a-zA-Z]{2,}"
+            r"(?!\.?[a-zA-Z]|[\d(]|:[\w./~-]+\.git\b)"
+        ),
+        "<email>",
+    ),
+    (
+        # Not loopback, netmasks or versions: v1.2.3.4, pkg==1.2.3.4, pkg-1.2.3.4, 120.0.0.0.
+        re.compile(
+            r"(?i)(?<![\w.])(?<![a-z_]-)(?<![=<>~!^]=)(?<!ersion.)(?<!ersion: )"
+            r"(?!(?:0|127|255)\.|\d+\.0\.0\.0(?!\d))"
+            rf"(?:{OCTET}\.){{3}}{OCTET}(?!\d|\.\d|-?[a-z_])"
+        ),
+        "<ip>",
+    ),
+    (
+        # IPv6 only in the blocks hosts are given, so xs[1::2], a::b and ::1 stay.
+        re.compile(
+            r"(?i)(?<![\w:])(?=[\da-f:]*::|(?:[\da-f]+:){7})"
+            r"(?:[23][\da-f]{3}|f[cd][\da-f]{2}|fe80):[\da-f:]*[\da-f]"
+        ),
+        "<ip>",
+    ),
+    (
+        # Suffixes kept for private networks. Not enums (Status.INTERNAL), attributes
+        # (p.internal), files (/etc/rc.local), Django's settings.local, or
+        # host.docker.internal, which is this machine.
+        re.compile(
+            r"(?:(?<=//)|(?<![\w./-]))"
+            r"(?!(?:self|this)\.|[\w.-]*(?:settings\.local|docker\.internal))"
+            r"(?:[a-zA-Z\d-]+\.)*[a-zA-Z\d-]{2,}"
+            r"\.(?:internal|local|intranet|corp|lan|svc)(?![\w(-]|\.\w)"
+        ),
+        "<host>",
+    ),
+    (
+        # A bare name is surely a machine only in a shell prompt or an scp target:
+        # me@box:~$, me@box:/srv, me@box dir %, [me@box dir]$.
+        re.compile(
+            r"(?<=\w@)(?!localhost\b|file:)"
+            r"(?:[\w-]+(?=:[~/])|[a-zA-Z][\w-]+(?= \S+(?: % |\][$#])))"
+        ),
+        "<host>",
+    ),
+]
+if HOME:
+    PERSONAL.append((home_pattern(HOME), "~"))
+
 
 def scrub(text: str) -> str:
-    for pattern, mask in SECRETS:
+    for pattern, mask in SECRETS + PERSONAL:
         text = pattern.sub(mask, text)
     return text
+
+
+def clip(text: str, limit: int) -> str:
+    """Cut to ``limit`` characters, minus a short last word: it may be half an email address or
+    home folder, which scrub() would not know. Half of a long URL still says something."""
+    return text if len(text) <= limit else re.sub(r"\s+\S{,60}\Z", "", text[:limit])
 
 
 def normalize_remote(url: str) -> str | None:
@@ -144,7 +226,7 @@ def error_line(output: str) -> str | None:
     line = hits[0]
     if line.lower().startswith("traceback"):
         line = lines[-1]  # the exception itself
-    return line[:ERROR_CHARS]
+    return clip(line, ERROR_CHARS)
 
 
 @dataclass
@@ -192,7 +274,7 @@ def fix_after(call: ToolCall, error: str, later: list[Turn]) -> str | None:
     result = next((r for r in calls if r.name == "tool_result" and r.id == retry.id), None)
     if result is None or not worked(result):
         return None
-    old, new = set(call.preview.split()), set(retry.preview.split())
+    old, new = (set(c.preview.removesuffix("...").split()) for c in (call, retry))
     named = {last_part(w) for w in re.split(r"[\s:'\"`]+", error)}
     # zsh reads =cmd as the path of cmd, so "echo =====" fails with "==== not found".
     lost = {last_part(w).removeprefix("=") for w in old - new} & named
@@ -213,6 +295,7 @@ def failed_calls(episode: Episode) -> list[Failure]:
             call = calls.get(result.id) if result.name == "tool_result" else None
             if call is None or not result.error or call.name in SKIP_TOOLS:
                 continue
+            del calls[result.id]  # a result the log repeats is still one failure
             failures.append(
                 Failure(
                     call.name,
@@ -236,11 +319,16 @@ def failure_id(session_id: str, call_id: str) -> str:
 
 def store_failures(memory: Mimir, episode: Episode, task: str) -> int:
     """Store each distinct failed call of the episode; returns how many."""
-    seen: set[tuple[str, str]] = set()
+    kept: dict[tuple, Failure] = {}
+    outdated = set()  # deleted last, so a write that fails loses nothing
     for f in failed_calls(episode):
-        if (f.action, f.error) in seen:
-            continue  # the same call failing the same way twice in one episode is one lesson
-        seen.add((f.action, f.error))
+        first = kept.setdefault((f.action, f.error, f.project), f)
+        if first is not f:
+            # The same call failing the same way twice in one episode is one lesson. An
+            # import that masked less may have stored it as two, so drop the old row.
+            first.fixed_by = first.fixed_by or f.fixed_by
+            outdated |= {failure_id(s, f.call_id) for s in (f.session_id, episode.session_id)}
+    for f in kept.values():
         context = {"agent": episode.source, "session_id": f.session_id}
         context.update(failure_reason=f.error, kind="tool_failure")
         if f.project:
@@ -259,5 +347,7 @@ def store_failures(memory: Mimir, episode: Episode, task: str) -> int:
             )
         )
         if f.session_id != episode.session_id:  # 0.3.0 stored the copy as a second row
-            memory.delete(failure_id(episode.session_id, f.call_id))
-    return len(seen)
+            outdated.add(failure_id(episode.session_id, f.call_id))
+    for row in outdated:
+        memory.delete(row)
+    return len(kept)

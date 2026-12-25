@@ -135,6 +135,17 @@ def test_dry_run_lists_failed_calls(tmp_path, monkeypatch, capsys):
     )
 
 
+def test_dry_run_prints_the_text_as_it_would_be_stored(tmp_path, monkeypatch, capsys):
+    turns = [
+        Turn("user", "add alice@example.com as an admin", BASE),
+        Turn("assistant", "Added alice@example.com.", BASE + timedelta(minutes=1)),
+    ]
+    monkeypatch.setitem(cli.READERS, "claude-code", lambda: {"s1": turns})
+    cli.run(run_args(str(tmp_path / "test.db"), dry_run=True))
+    printed = capsys.readouterr().out
+    assert "add <email> as an admin" in printed and "alice" not in printed
+
+
 ANSWER = json.dumps({"response": '{"category": "fix", "task": "t", "action": "a"}'}).encode()
 REPLIES = {  # model name -> status, body, bytes promised but never sent
     "good": (200, ANSWER, 0),
